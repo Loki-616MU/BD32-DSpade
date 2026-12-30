@@ -79,13 +79,23 @@ def fit_xgb(Xtr, ytr, Xva, yva, Xte, seed, device, names=None):
     return m.predict_proba(Xva)[:, 1], m.predict_proba(Xte)[:, 1], fit_s, imp
 
 
-def fit_gnn(X, y, edges, idx_tr, idx_va, idx_te, seed, device, use_graph=True, hidden=256, epochs=300, lr=3e-3):
+GNN = {"hidden": 256, "epochs": 300, "seeds": None}     # set from the command line
+
+
+def fit_gnn(X, y, edges, idx_tr, idx_va, idx_te, seed, device, use_graph=True, hidden=None, epochs=None, lr=3e-3):
     """Two-layer GraphSAGE with a mean aggregator, full batch. ``use_graph=False`` gives an MLP."""
     import torch
     import torch.nn as nn
     import torch.nn.functional as F
+    hidden, epochs = hidden or GNN["hidden"], epochs or GNN["epochs"]
     torch.manual_seed(seed)
     np.random.seed(seed)
+    if not use_graph:                               # an MLP scores rows independently: keep the labelled rows only
+        keep = np.concatenate([idx_tr, idx_va, idx_te])
+        X, y = np.ascontiguousarray(X[keep]), y[keep]
+        idx_tr = np.arange(idx_tr.size)
+        idx_va = idx_tr.size + np.arange(idx_va.size)
+        idx_te = idx_tr.size + idx_va.size + np.arange(idx_te.size)
     n = X.shape[0]
     dev = torch.device(device)
     x = torch.from_numpy(X).to(dev)
@@ -97,6 +107,9 @@ def fit_gnn(X, y, edges, idx_tr, idx_va, idx_te, seed, device, use_graph=True, h
         deg = np.bincount(s, minlength=n).astype(np.float32)
         val = 1.0 / deg[s]
         A = torch.sparse_coo_tensor(torch.from_numpy(np.stack([s, d])), torch.from_numpy(val), (n, n)).coalesce().to(dev)
+        if dev.type == "cpu":
+            A = A.to_sparse_csr()                   # faster products on CPU
+        AX = torch.sparse.mm(A, x)                  # mean of the neighbours' inputs: constant, computed once
 
     class Net(nn.Module):
         def __init__(self, d_in):
@@ -106,10 +119,10 @@ def fit_gnn(X, y, edges, idx_tr, idx_va, idx_te, seed, device, use_graph=True, h
             self.out = nn.Linear(hidden, 1)
 
         def forward(self, h):
-            for ls, ln in ((self.s1, self.n1), (self.s2, self.n2)):
+            for i, (ls, ln) in enumerate(((self.s1, self.n1), (self.s2, self.n2))):
                 z = ls(h)
                 if A is not None:
-                    z = z + ln(torch.sparse.mm(A, h))
+                    z = z + ln(AX if i == 0 else torch.sparse.mm(A, h))
                 h = F.dropout(F.relu(z), 0.3, self.training)
             return self.out(h).squeeze(-1)
 
@@ -212,12 +225,13 @@ def task_elliptic(path, seeds, device, rows, imps):
     edges = (np.asarray(st.src), np.asarray(st.dst))
     for model, use_graph in (("mlp", False), ("graphsage", True)):
         for fs in ("all", "all+peel"):
-            for seed in range(seeds):
+            n_seeds = min(seeds, GNN["seeds"] or seeds)
+            for seed in range(n_seeds):
                 pv, pt, fit_s, _ = fit_gnn(np.ascontiguousarray(sets[fs]), yb, edges, idx_tr, idx_va, idx_te, seed, device, use_graph)
                 thr = best_threshold(yb[idx_va], pv)
                 rows.append(dict(task="elliptic", model=model, features=fs, seed=seed, fit_s=fit_s,
                                  n_features=sets[fs].shape[1], **score(yb[idx_te], pt, thr)))
-            log("elliptic", model, fs, f"F1 {np.mean([r['f1'] for r in rows[-seeds:]]):.4f}")
+            log("elliptic", model, fs, f"F1 {np.mean([r['f1'] for r in rows[-n_seeds:]]):.4f}")
     return dict(nodes=int(st.n_nodes), edges=int(st.n_edges), train=int(idx_tr.size), val=int(idx_va.size),
                 test=int(idx_te.size), illicit_test=int(yb[idx_te].sum()), peel_feature_s=feat_s)
 
@@ -351,7 +365,11 @@ def main():
     ap.add_argument("--paysim-rows", type=int, default=None)
     ap.add_argument("--upi-tx", type=int, default=1_000_000)
     ap.add_argument("--device", default="auto")
+    ap.add_argument("--gnn-hidden", type=int, default=256)
+    ap.add_argument("--gnn-epochs", type=int, default=300)
+    ap.add_argument("--gnn-seeds", type=int, default=None, help="fewer seeds for the neural models (CPU sessions)")
     args = ap.parse_args()
+    GNN.update(hidden=args.gnn_hidden, epochs=args.gnn_epochs, seeds=args.gnn_seeds)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     env = {"python": sys.version.split()[0], "platform": platform.platform(), "cpus": os.cpu_count()}
@@ -367,7 +385,8 @@ def main():
     except ImportError:
         device = "cpu" if device == "auto" else device
     import xgboost
-    env.update(xgboost=xgboost.__version__, device=device)
+    env.update(xgboost=xgboost.__version__, device=device, gnn_hidden=args.gnn_hidden, gnn_epochs=args.gnn_epochs,
+               gnn_seeds=args.gnn_seeds or args.seeds)
     log("environment", env)
     rows, imps, info = [], [], {}
     tasks = [t for t in args.tasks.split(",") if t]

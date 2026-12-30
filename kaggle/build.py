@@ -11,7 +11,8 @@ access to the repository; it attaches the two public datasets (PaySim, Elliptic)
 study   CPU. The whole evaluation on Spark (experiments/run_all.py, profile "full"), the test
         suite, and a MongoDB server for the alert sink.
 train   GPU. Supervised detectors with and without peeling features (experiments/train_models.py).
-        train_cpu is the same script on a CPU session, for when no GPU session is free.
+        train_cpu is the same script on a CPU session, for when no GPU session is free; its neural
+        models are smaller (hidden 128, 200 epochs, 3 seeds).
 """
 from __future__ import annotations
 
@@ -102,7 +103,7 @@ sh("ls -la " + OUT)
 TRAIN = '''
 sh("nvidia-smi --query-gpu=name,memory.total --format=csv")
 cmd = [sys.executable, "experiments/train_models.py", "--seeds", "{seeds}", "--out", OUT, "--paysim", PAYSIM,
-       "--elliptic", ELLIPTIC]
+       "--elliptic", ELLIPTIC] + {extra}
 print("$", " ".join(cmd), flush=True)
 subprocess.run(cmd, env=dict(os.environ, PYTHONUNBUFFERED="1"))
 sh("ls -la " + OUT)
@@ -141,8 +142,10 @@ def main() -> None:
     profile = sys.argv[2] if len(sys.argv) > 2 else "full"
     train_slug = sys.argv[3] if len(sys.argv) > 3 else "bd32-dspade-train"
     write("study", owner, "bd32-dspade-study", STUDY.format(profile=profile), gpu=False)
-    write("train", owner, train_slug, TRAIN.format(seeds=5), gpu=True)
-    write("train_cpu", owner, "bd32-dspade-train-cpu", TRAIN.format(seeds=5), gpu=False)   # fallback without a GPU
+    write("train", owner, train_slug, TRAIN.format(seeds=5, extra="[]"), gpu=True)
+    # fallback without a GPU: smaller neural models, so that the session ends in about an hour
+    small = '["--gnn-hidden", "128", "--gnn-epochs", "200", "--gnn-seeds", "3"]'
+    write("train_cpu", owner, "bd32-dspade-train-cpu", TRAIN.format(seeds=5, extra=small), gpu=False)
 
 
 if __name__ == "__main__":
