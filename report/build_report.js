@@ -20,7 +20,7 @@ let figNo = 0, tabNo = 0;
 function runs(text, base = {}) {
   // **bold**, *italic* and [label](url) inside a paragraph
   const out = [];
-  const re = /(\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`|\[[^\]]+\]\([^)]+\))/g;
+  const re = /(\*\*[^*]+\*\*|(?<![\w*])\*(?!\s)[^*]+\*|`[^`]+`|\[[^\]]+\]\([^)]+\))/g;  // 'g*' is notation, not the start of italics
   let last = 0, m;
   while ((m = re.exec(text)) !== null) {
     if (m.index > last) out.push(new TextRun({ text: text.slice(last, m.index), font: FONT, ...base }));
