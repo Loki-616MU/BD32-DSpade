@@ -8,6 +8,8 @@
 The project source is packed into each script, so a kernel needs neither a dataset of ours nor
 access to the repository; it attaches the two public datasets (PaySim, Elliptic) only.
 
+shard_* The study split over four CPU sessions that run side by side; experiments/merge_results.py
+        joins their outputs.
 study   CPU. The whole evaluation on Spark (experiments/run_all.py, profile "full"), the test
         suite, and a MongoDB server for the alert sink.
 train   GPU. Supervised detectors with and without peeling features (experiments/train_models.py).
@@ -59,6 +61,8 @@ sh("python -V; nproc; free -g | head -2; java -version 2>&1 | head -1")
 
 STUDY = '''
 PROFILE = "{profile}"
+RUNS = {runs}            # (experiments, datasets, sub-folder of the output)
+RUN_TESTS = {tests}
 sh("pip install -q --no-deps graphframes-py==0.12.3 mongomock sentinels 2>&1 | tail -2")
 sh("pip install -q hypothesis 2>&1 | tail -2")
 mongo = ""
@@ -77,15 +81,19 @@ except Exception as exc:
 env = dict(os.environ, PAYSIM_CSV=PAYSIM, ELLIPTIC_DIR=ELLIPTIC, PYTHONUNBUFFERED="1")
 if mongo:
     env["MONGO_URI"] = mongo
-t0 = time.time()
-r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests"], env=env, capture_output=True, text=True)
-open(OUT + "/pytest.txt", "w").write(r.stdout[-6000:] + r.stderr[-3000:])
-print("pytest:", r.stdout.strip().splitlines()[-1] if r.stdout.strip() else r.stderr[-500:], f"({{time.time() - t0:.0f}}s)", flush=True)
+if RUN_TESTS:
+    t0 = time.time()
+    r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests"], env=env, capture_output=True, text=True)
+    open(OUT + "/pytest.txt", "w").write(r.stdout[-6000:] + r.stderr[-3000:])
+    print("pytest:", r.stdout.strip().splitlines()[-1] if r.stdout.strip() else r.stderr[-500:], f"({{time.time() - t0:.0f}}s)", flush=True)
 
-cmd = [sys.executable, "experiments/run_all.py", "--profile", PROFILE, "--datasets", "upi,paysim,elliptic",
-       "--out", OUT, "--tmp", "/tmp/dspade_tmp"] + (["--mongo", mongo] if mongo else [])
-print("$", " ".join(cmd), flush=True)
-subprocess.run(cmd, env=env)
+for exps, dsets, sub in RUNS:
+    o = OUT + ("/" + sub if sub else "")
+    os.makedirs(o, exist_ok=True)
+    cmd = [sys.executable, "experiments/run_all.py", "--profile", PROFILE, "--experiments", exps, "--datasets", dsets,
+           "--out", o, "--tmp", "/tmp/dspade_tmp_" + (sub or "all")] + (["--mongo", mongo] if mongo else [])
+    print("$", " ".join(cmd), flush=True)
+    subprocess.run(cmd, env=env)
 
 if mongo:
     info = {{"server": client.server_info()["version"], "collections": {{}}}}
@@ -99,6 +107,13 @@ if mongo:
     print(json.dumps({{k: v["documents"] for k, v in info["collections"].items()}}), flush=True)
 sh("ls -la " + OUT)
 '''
+
+SHARDS = {
+    "a": [("e1", "upi,paysim,elliptic", "a1"), ("e3", "upi,elliptic", "a2")],
+    "b": [("e2,e2d", "paysim", "b1")],
+    "c": [("e2,e2d", "upi,elliptic", "c1"), ("e3", "paysim", "c2")],
+    "d": [("e4,gf,e5", "upi,paysim,elliptic", "d1")],
+}
 
 TRAIN = '''
 sh("nvidia-smi --query-gpu=name,memory.total --format=csv")
@@ -141,7 +156,11 @@ def main() -> None:
     owner = sys.argv[1] if len(sys.argv) > 1 else "OWNER"
     profile = sys.argv[2] if len(sys.argv) > 2 else "full"
     train_slug = sys.argv[3] if len(sys.argv) > 3 else "bd32-dspade-train"
-    write("study", owner, "bd32-dspade-study", STUDY.format(profile=profile), gpu=False)
+    everything = [("e1,e2,e2d,e3,e4,gf,e5", "upi,paysim,elliptic", "")]
+    write("study", owner, "bd32-dspade-study", STUDY.format(profile=profile, runs=everything, tests=True), gpu=False)
+    # The same study as four sessions that run side by side (merge with experiments/merge_results.py).
+    for name, runs in SHARDS.items():
+        write(f"shard_{name}", owner, f"bd32-dspade-shard-{name}", STUDY.format(profile=profile, runs=runs, tests=False), gpu=False)
     write("train", owner, train_slug, TRAIN.format(seeds=5, extra="[]"), gpu=True)
     # fallback without a GPU: smaller neural models, so that the session ends in about an hour
     small = '["--gnn-hidden", "128", "--gnn-epochs", "200", "--gnn-seeds", "3"]'

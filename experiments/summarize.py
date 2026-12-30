@@ -256,7 +256,7 @@ def main():
     out = {k: v for k, v in out.items() if v is not None}
     mongo = json.load(open(res / "mongo_alerts.json")) if (res / "mongo_alerts.json").exists() else None
     json.dump({"tables": out, "env": info.get("env"), "failed": info.get("failed"), "train_env": (train_info or {}).get("env"),
-               "train_tasks": (train_info or {}).get("tasks"), "mongo": mongo}, open(res / "summary.json", "w"), indent=1, default=str)
+               "train_tasks": (train_info or {}).get("tasks"), "mongo": mongo, "parts": info.get("parts")}, open(res / "summary.json", "w"), indent=1, default=str)
     (res / "SUMMARY.md").write_text("\n\n".join(to_md(t) for t in out.values()) + "\n")
     print((res / "SUMMARY.md").read_text())
 
