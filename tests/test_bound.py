@@ -72,7 +72,7 @@ def test_theorems_on_small_graphs(partitioner, k, budget):
             # Theorem 7: bounded communication
             assert res.comm["summary_records"] <= k * (budget + 6)
             assert res.n_candidates <= k * budget
-            assert res.comm["edge_records"] <= res.n_candidates * (res.n_candidates - 1) // 2
+            assert res.comm["edge_records"] <= res.n_candidates * (res.n_candidates - 1)   # <= 2 per pair
             if k == 1 or budget >= n_seen:
                 # one partition, or every vertex is a candidate: nothing is lost
                 assert res.density >= 0.5 * g_star - tol

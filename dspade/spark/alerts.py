@@ -61,8 +61,8 @@ class MongoAlertSink:
     def write(self, docs: list[dict]) -> int:
         if not docs:
             return 0
-        from pymongo import ReplaceOne
-        self.coll.bulk_write([ReplaceOne({"_id": d["_id"]}, d, upsert=True) for d in docs], ordered=False)
+        for d in docs:
+            self.coll.replace_one({"_id": d["_id"]}, d, upsert=True)
         self.count += len(docs)
         return len(docs)
 

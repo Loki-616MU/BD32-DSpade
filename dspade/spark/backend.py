@@ -18,14 +18,14 @@ from dspade.dist.partition import Payload
 
 def _task_update(arg):
     from dspade.dist.worker import PartitionWorker
-    pid, payload, budget, root, seq = arg
+    pid, payload, budget, root, seq, lam = arg
     t0 = time.perf_counter()
     worker = PartitionWorker(pid, Path(root) / f"p{pid}")
     if int(worker.aux.meta["batches"]) < seq:      # at-least-once delivery -> apply a batch once
         stats = worker.update(payload)
     else:
         stats = {"scanned": 0, "moved": 0, "update_s": 0.0}
-    summ = worker.summary(budget)
+    summ = worker.summary(budget, lam)
     summ.update(stats)
     summ["task_s"] = time.perf_counter() - t0
     return pid, summ
@@ -57,13 +57,13 @@ class SparkBackend:
         Path(self.root).mkdir(parents=True, exist_ok=True)
         self.seq = {p: 0 for p in range(self.k)}
 
-    def update(self, payloads: dict[int, Payload], budget: int):
+    def update(self, payloads: dict[int, Payload], budget: int, lam=None):
         if not payloads:
             return {}, []
         args = []
         for p, pl in payloads.items():
             self.seq[p] += 1
-            args.append((p, pl, budget, self.root, self.seq[p]))
+            args.append((p, pl, budget, self.root, self.seq[p], lam))
         res = self.sc.parallelize(args, len(args)).map(_task_update).collect()
         out = dict(res)
         return out, [s["task_s"] for s in out.values()]

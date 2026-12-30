@@ -60,14 +60,14 @@ def batch_bounds(m: int, batch_size: int, warmup: int = 0):
 
 
 def run_accuracy(src, dst, w, node_label=None, *, k=4, budget=512, partitioner="affinity", batch_size=10_000,
-                 warmup=0, top_m=1, boundary_round=True, exact_every=1, max_batches=None, single=True,
-                 store_root=None, seed=0, tag=None) -> pd.DataFrame:
+                 warmup=0, top_m=1, max_size=None, alert_density=None, boundary_round=True, exact_every=1, max_batches=None,
+                 single=True, store_root=None, seed=0, tag=None) -> pd.DataFrame:
     """Replay the stream and record, per micro-batch, the error against exact peeling.
 
     ``src``/``dst`` must be first-appearance labelled (see :func:`first_appearance`).
     """
     eng = DSpade(k=k, budget=budget, partitioner=partitioner, top_m=top_m, boundary_round=boundary_round,
-                 store_root=store_root, seed=seed)
+                 store_root=store_root, seed=seed, max_size=max_size, alert_density=alert_density)
     inc = IncPeeler() if single else None
     n_seen = 0
     rows = []

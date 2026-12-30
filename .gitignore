@@ -13,3 +13,6 @@ spark-warehouse/
 kaggle/**/_out/
 metastore_db/
 derby.log
+_tmp/
+kaggle/**/_pkg/
+*.log

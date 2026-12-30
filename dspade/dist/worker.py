@@ -4,7 +4,8 @@ A worker owns the vertices of its partition. It keeps
 
 * an :class:`~dspade.core.fast.IncPeeler` over the **ghost graph** of the partition: internal
   edges, and vertex weights raised by the weight of the vertex's cut edges (``chi``);
-* the cut edges of its vertices as ``(local vertex, remote global id, weight)`` lists.
+* a *report list* per vertex: the edges (internal or cut) for which this vertex was the
+  lower-degree endpoint, stored as ``(other endpoint's global id, weight)``.
 
 It never sees another partition's adjacency. Everything it reports has bounded size:
 at most ``B`` candidate vertices plus a few scalars (docs/BOUND.md, Theorem 7).
@@ -24,7 +25,7 @@ from dspade.core.store import ArrayStore
 
 
 @njit(cache=True)
-def _cut_append(head, nxt, start, loc):
+def _rep_append(head, nxt, start, loc):
     for i in range(loc.size):
         e = start + i
         nxt[e] = head[loc[i]]
@@ -32,19 +33,15 @@ def _cut_append(head, nxt, start, loc):
 
 
 @njit(cache=True)
-def _cut_collect(head, nxt, cg, cw, gid, cand_l, cand_sorted):
-    """Cut edges from own candidates to candidates of other partitions, smaller id first."""
+def _rep_collect(head, nxt, rg, rw, gid, cand_l, cand_sorted):
+    """Edges kept by own candidates whose other endpoint is a candidate (of any partition)."""
     count = 0
     for i in range(cand_l.size):
-        u = cand_l[i]
-        gu = gid[u]
-        e = head[u]
+        e = head[cand_l[i]]
         while e >= 0:
-            g = cg[e]
-            if gu < g:
-                j = np.searchsorted(cand_sorted, g)
-                if j < cand_sorted.size and cand_sorted[j] == g:
-                    count += 1
+            j = np.searchsorted(cand_sorted, rg[e])
+            if j < cand_sorted.size and cand_sorted[j] == rg[e]:
+                count += 1
             e = nxt[e]
     s = np.empty(count, np.int64)
     d = np.empty(count, np.int64)
@@ -52,17 +49,14 @@ def _cut_collect(head, nxt, cg, cw, gid, cand_l, cand_sorted):
     c = 0
     for i in range(cand_l.size):
         u = cand_l[i]
-        gu = gid[u]
         e = head[u]
         while e >= 0:
-            g = cg[e]
-            if gu < g:
-                j = np.searchsorted(cand_sorted, g)
-                if j < cand_sorted.size and cand_sorted[j] == g:
-                    s[c] = gu
-                    d[c] = g
-                    w[c] = cw[e]
-                    c += 1
+            j = np.searchsorted(cand_sorted, rg[e])
+            if j < cand_sorted.size and cand_sorted[j] == rg[e]:
+                s[c] = gid[u]
+                d[c] = rg[e]
+                w[c] = rw[e]
+                c += 1
             e = nxt[e]
     return s, d, w
 
@@ -96,7 +90,7 @@ class PartitionWorker:
             else:
                 self.peeler = IncPeeler(store_dir=str(peel_dir))
         self.aux.meta.setdefault("n", 0)
-        self.aux.meta.setdefault("mc", 0)
+        self.aux.meta.setdefault("mr", 0)
         self.aux.meta.setdefault("n_cand", 0)
         self.aux.meta.setdefault("batches", 0)
 
@@ -113,7 +107,7 @@ class PartitionWorker:
         n = n_old + n_new
         gid = self.aux.array("gid", np.int64, n)
         chi = self.aux.array("chi", np.float64, n)
-        head = self.aux.array("cut_head", np.int64, n, fill=-1)
+        head = self.aux.array("rep_head", np.int64, n, fill=-1)
         gid[n_old:n] = pl.new_gids
         # ghost weight: every cut edge raises the vertex weight of its local endpoint
         loc = np.concatenate([pl.cl, pl.sl])
@@ -127,21 +121,29 @@ class PartitionWorker:
         stats = self.peeler.apply(pl.isrc, pl.idst, pl.iw, n_new=n_new, vw_idx=vw_idx, vw_val=vw_val)
         if pl.cl.size:
             np.add.at(chi, pl.cl, pl.cw)
-            mc = int(self.aux.meta["mc"])
-            nxt = self.aux.array("cut_next", np.int64, mc + pl.cl.size)
-            cg = self.aux.array("cut_gid", np.int64, mc + pl.cl.size)
-            cw = self.aux.array("cut_w", np.float64, mc + pl.cl.size)
-            cg[mc:mc + pl.cl.size] = pl.cg
-            cw[mc:mc + pl.cl.size] = pl.cw
-            _cut_append(head, nxt, mc, pl.cl)
-            self.aux.meta["mc"] = mc + int(pl.cl.size)
+        if pl.rl.size:
+            mr = int(self.aux.meta["mr"])
+            nxt = self.aux.array("rep_next", np.int64, mr + pl.rl.size)
+            rg = self.aux.array("rep_gid", np.int64, mr + pl.rl.size)
+            rw = self.aux.array("rep_w", np.float64, mr + pl.rl.size)
+            rg[mr:mr + pl.rl.size] = pl.rg
+            rw[mr:mr + pl.rl.size] = pl.rw
+            _rep_append(head, nxt, mr, pl.rl)
+            self.aux.meta["mr"] = mr + int(pl.rl.size)
         self.aux.meta["n"] = n
         self.aux.meta["batches"] = int(self.aux.meta["batches"]) + 1
         return {"scanned": int(stats.get("scanned", 0)), "moved": int(stats.get("moved", 0)),
                 "update_s": time.perf_counter() - t0}
 
-    def summary(self, budget: int) -> dict:
-        """Bounded-size report: candidates, certificate values and the best local set."""
+    def summary(self, budget: int, lam: float | None = None) -> dict:
+        """Bounded-size report: candidates, certificate values and the best local set.
+
+        Candidates are the last ``budget`` vertices of the local sequence. With an alert
+        threshold ``lam`` the candidate suffix starts no earlier than the first vertex whose
+        removal weight reaches ``lam``: fewer candidates are sent when few vertices matter, and
+        ``theta < lam`` then certifies that no community of density >= lam is hidden in this
+        partition (docs/BOUND.md, Theorem 4).
+        """
         t0 = time.perf_counter()
         n = self.n
         if n == 0:
@@ -158,6 +160,9 @@ class PartitionWorker:
         l_start = int(np.argmax(dens))
         g_start = int(np.argmax(ghost / size))
         start = max(0, n - int(budget))
+        if lam is not None:
+            above = np.flatnonzero(delta >= lam)
+            start = max(start, int(above[0]) if above.size else n)
         cand_l = order[start:]
         a_true = np.maximum(self.peeler.vertex_weight()[cand_l] - chi[cand_l], 0.0)
         cache = self.aux.array("cand_l", np.int64, cand_l.size)
@@ -180,41 +185,16 @@ class PartitionWorker:
     def candidate_edges(self, cand_sorted: np.ndarray):
         """Edges with both endpoints in the global candidate set that this partition must report."""
         n_cand = int(self.aux.meta["n_cand"])
-        if n_cand == 0:
+        mr = int(self.aux.meta["mr"])
+        if n_cand == 0 or mr == 0:
             e = np.empty(0, np.int64)
             return e, e.copy(), np.empty(0, np.float64)
         n = self.n
-        gid = self.aux.array("gid", np.int64, n)
         cand_l = np.array(self.aux.array("cand_l", np.int64, n_cand)[:n_cand])
-        own = np.sort(cand_l)
-        ss, dd, ww = [], [], []
-        for u in cand_l:                                   # internal edges among own candidates
-            nb, wt = self.peeler.neighbors(int(u))
-            if nb.size == 0:
-                continue
-            keep = nb > u
-            if not keep.any():
-                continue
-            nb, wt = nb[keep], wt[keep]
-            j = np.searchsorted(own, nb)
-            j[j == own.size] = 0
-            hit = own[j] == nb
-            if hit.any():
-                ss.append(np.full(int(hit.sum()), gid[u], np.int64))
-                dd.append(gid[nb[hit]])
-                ww.append(wt[hit])
-        if int(self.aux.meta["mc"]):
-            mc = int(self.aux.meta["mc"])
-            s, d, w = _cut_collect(self.aux.array("cut_head", np.int64, n), self.aux.array("cut_next", np.int64, mc),
-                                   self.aux.array("cut_gid", np.int64, mc), self.aux.array("cut_w", np.float64, mc),
-                                   gid, cand_l, cand_sorted)
-            ss.append(s)
-            dd.append(d)
-            ww.append(w)
-        if not ss:
-            e = np.empty(0, np.int64)
-            return e, e.copy(), np.empty(0, np.float64)
-        return aggregate_pairs(np.concatenate(ss), np.concatenate(dd), np.concatenate(ww))
+        s, d, w = _rep_collect(self.aux.array("rep_head", np.int64, n), self.aux.array("rep_next", np.int64, mr),
+                               self.aux.array("rep_gid", np.int64, mr), self.aux.array("rep_w", np.float64, mr),
+                               self.aux.array("gid", np.int64, n), cand_l, cand_sorted)
+        return aggregate_pairs(s, d, w)
 
     def suffix_gids(self, start: int) -> np.ndarray:
         """Global ids of the suffix ``order[start:]`` (used when a local set is the answer)."""

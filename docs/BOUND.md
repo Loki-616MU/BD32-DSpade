@@ -134,14 +134,17 @@ coordinator receives the whole clique and returns $g^*$ exactly.
 | routing the batch | $\le 2|\Delta E|$ (an internal edge to one partition, a cut edge to two) |
 | local summaries (round 1) | $\le kB$ candidate ids $+\ O(k)$ scalars |
 | candidate set broadcast | $\le kB$ ids to each of $k$ partitions |
-| candidate edges (round 2) | $|E(H)|\le\min\{|E|,\binom{kB}{2}\}$ aggregated pairs |
+| candidate edges (round 2) | at most $2\min\{|E|,\binom{kB}{2}\}$ aggregated pair records |
 
 The cross-partition traffic of the maintenance itself is $O(k^2B+\min\{|E|,k^2B^2\})$, **independent of
 $|V|$, of the accumulated $|E|$ beyond the candidate graph, and of the number of batches processed**. No
 partition ever receives another partition's adjacency lists or peeling sequence.
 
-*Proof.* Counting. Each cut edge among candidates is emitted once (by the endpoint with the smaller id);
-parallel edges between the same pair are summed before sending. $\qquad\blacksquare$
+*Proof.* Counting. Every edge is kept in the *report list* of exactly one endpoint (the one with the
+smaller degree when the edge arrived), so it is emitted by one partition; a partition sums parallel edges
+of a pair before sending, and a pair can be reported by at most the two partitions of its endpoints.
+The work of a partition in round 2 is the total length of the report lists of its candidates, which
+excludes the long adjacency lists of hubs. $\qquad\blacksquare$
 
 ## 5. The bounds do not drift over time
 

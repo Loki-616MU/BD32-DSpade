@@ -37,7 +37,7 @@ def bahmani_peel(spark, edges, eps: float = 0.1, max_rounds: int = 200, collect_
         if f == 0.0:
             break
         g = GraphFrame(v, e)
-        wd = g.aggregateMessages(F.sum(AM.msg).alias("wd"), sendToSrc=AM.edge["w"], sendToDst=AM.edge["w"])
+        wd = g.aggregateMessages([F.sum(AM.msg).alias("wd")], sendToSrc=[AM.edge["w"]], sendToDst=[AM.edge["w"]])
         thr = 2.0 * (1.0 + eps) * dens
         v = wd.where(F.col("wd") > thr).select("id").localCheckpoint()
         e = (e.join(v.withColumnRenamed("id", "src"), "src", "left_semi")

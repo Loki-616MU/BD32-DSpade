@@ -3,9 +3,13 @@
 The router sees each micro-batch once, assigns every vertex it has not seen before to a
 partition, and splits the batch into
 
-* internal edges  ``(pid, local_u, local_v, w)``            sent to one partition,
-* cut records     ``(pid, local_u, remote_global_id, w)``   sent to both endpoint partitions,
-* self-loops      ``(pid, local_u, w)``                     a vertex-weight increase.
+* internal edges  ``(pid, local_u, local_v, w)``      sent to one partition,
+* cut records     ``(pid, local_u, w)``               sent to both endpoint partitions (ghost weight),
+* self-loops      ``(pid, local_u, w)``               a vertex-weight increase,
+* report records  ``(pid, local_u, other_global_id, w)``  one per edge, sent to the partition of the
+  endpoint that had the smaller degree when the edge arrived. A partition answers "which edges
+  join two candidates?" from these lists only, so the long adjacency lists of hubs are never
+  scanned in the boundary round.
 
 Two placement rules:
 
@@ -57,12 +61,13 @@ def _place(g, p, part, lidx, sizes, new_gid, new_pid, n_new):
 
 
 @njit(cache=True)
-def _route(src, dst, w, part, lidx, sizes, k, mode, eps, seed, chunk, open_state,
-           new_gid, new_pid, i_pid, i_u, i_v, i_w, c_pid, c_l, c_g, c_w, s_pid, s_l, s_w):
+def _route(src, dst, w, part, lidx, sizes, deg, k, mode, eps, seed, chunk, open_state,
+           new_gid, new_pid, i_pid, i_u, i_v, i_w, c_pid, c_l, c_w, s_pid, s_l, s_w, r_pid, r_l, r_g, r_w):
     n_new = 0
     n_int = 0
     n_cut = 0
     n_self = 0
+    n_rep = 0
     total = 0
     for p in range(k):
         total += sizes[p]
@@ -111,24 +116,36 @@ def _route(src, dst, w, part, lidx, sizes, k, mode, eps, seed, chunk, open_state
             s_l[n_self] = lidx[u]
             s_w[n_self] = w[i]
             n_self += 1
-        elif pu == pv:
-            i_pid[n_int] = pu
-            i_u[n_int] = lidx[u]
-            i_v[n_int] = lidx[v]
-            i_w[n_int] = w[i]
-            n_int += 1
         else:
-            c_pid[n_cut] = pu
-            c_l[n_cut] = lidx[u]
-            c_g[n_cut] = v
-            c_w[n_cut] = w[i]
-            n_cut += 1
-            c_pid[n_cut] = pv
-            c_l[n_cut] = lidx[v]
-            c_g[n_cut] = u
-            c_w[n_cut] = w[i]
-            n_cut += 1
-    return n_new, n_int, n_cut, n_self
+            if pu == pv:
+                i_pid[n_int] = pu
+                i_u[n_int] = lidx[u]
+                i_v[n_int] = lidx[v]
+                i_w[n_int] = w[i]
+                n_int += 1
+            else:
+                c_pid[n_cut] = pu
+                c_l[n_cut] = lidx[u]
+                c_w[n_cut] = w[i]
+                n_cut += 1
+                c_pid[n_cut] = pv
+                c_l[n_cut] = lidx[v]
+                c_w[n_cut] = w[i]
+                n_cut += 1
+            # the endpoint with the smaller degree keeps the edge for the boundary round
+            if deg[u] < deg[v] or (deg[u] == deg[v] and u < v):
+                r_pid[n_rep] = pu
+                r_l[n_rep] = lidx[u]
+                r_g[n_rep] = v
+            else:
+                r_pid[n_rep] = pv
+                r_l[n_rep] = lidx[v]
+                r_g[n_rep] = u
+            r_w[n_rep] = w[i]
+            n_rep += 1
+            deg[u] += 1
+            deg[v] += 1
+    return n_new, n_int, n_cut, n_self, n_rep
 
 
 @dataclass
@@ -140,12 +157,15 @@ class Payload:
     idst: np.ndarray
     iw: np.ndarray
     cl: np.ndarray
-    cg: np.ndarray
     cw: np.ndarray
     sl: np.ndarray
     sw: np.ndarray
+    rl: np.ndarray
+    rg: np.ndarray
+    rw: np.ndarray
 
     def records(self) -> int:
+        """Records shipped to the partition (an edge's report record travels with its edge record)."""
         return int(self.new_gids.size + self.iw.size + self.cw.size + self.sw.size)
 
 
@@ -170,6 +190,7 @@ class Router:
         self.part = np.full(capacity, -1, dtype=np.int32)
         self.lidx = np.full(capacity, -1, dtype=np.int64)
         self.sizes = np.zeros(self.k, dtype=np.int64)
+        self.deg = np.zeros(capacity, dtype=np.int64)
         self.total_weight = 0.0
         self.cut_weight = 0.0
         self.n_edges = 0
@@ -184,9 +205,11 @@ class Router:
             new_cap *= 2
         part = np.full(new_cap, -1, dtype=np.int32)
         lidx = np.full(new_cap, -1, dtype=np.int64)
+        deg = np.zeros(new_cap, dtype=np.int64)
         part[:cap] = self.part
         lidx[:cap] = self.lidx
-        self.part, self.lidx = part, lidx
+        deg[:cap] = self.deg
+        self.part, self.lidx, self.deg = part, lidx, deg
 
     def route(self, src, dst, w) -> dict[int, Payload]:
         src = np.ascontiguousarray(src, dtype=np.int64)
@@ -199,23 +222,25 @@ class Router:
         new_gid = np.empty(2 * m, np.int64)
         new_pid = np.empty(2 * m, np.int64)
         i_pid, i_u, i_v, i_w = np.empty(m, np.int64), np.empty(m, np.int64), np.empty(m, np.int64), np.empty(m, np.float64)
-        c_pid, c_l, c_g, c_w = (np.empty(2 * m, np.int64), np.empty(2 * m, np.int64),
-                                np.empty(2 * m, np.int64), np.empty(2 * m, np.float64))
+        c_pid, c_l, c_w = np.empty(2 * m, np.int64), np.empty(2 * m, np.int64), np.empty(2 * m, np.float64)
         s_pid, s_l, s_w = np.empty(m, np.int64), np.empty(m, np.int64), np.empty(m, np.float64)
-        n_new, n_int, n_cut, n_self = _route(
-            src, dst, w, self.part, self.lidx, self.sizes, self.k, MODES[self.mode], self.eps, self.seed,
-            self.chunk, self._open, new_gid, new_pid, i_pid, i_u, i_v, i_w, c_pid, c_l, c_g, c_w, s_pid, s_l, s_w)
+        r_pid, r_l, r_g, r_w = np.empty(m, np.int64), np.empty(m, np.int64), np.empty(m, np.int64), np.empty(m, np.float64)
+        n_new, n_int, n_cut, n_self, n_rep = _route(
+            src, dst, w, self.part, self.lidx, self.sizes, self.deg, self.k, MODES[self.mode], self.eps, self.seed,
+            self.chunk, self._open, new_gid, new_pid, i_pid, i_u, i_v, i_w, c_pid, c_l, c_w, s_pid, s_l, s_w,
+            r_pid, r_l, r_g, r_w)
         self.n_edges += m
         self.n_cut_edges += n_cut // 2
         self.total_weight += float(w.sum())
         self.cut_weight += float(c_w[:n_cut].sum()) / 2.0
         news = _split(new_pid[:n_new], self.k, new_gid[:n_new])
         ints = _split(i_pid[:n_int], self.k, i_u[:n_int], i_v[:n_int], i_w[:n_int])
-        cuts = _split(c_pid[:n_cut], self.k, c_l[:n_cut], c_g[:n_cut], c_w[:n_cut])
+        cuts = _split(c_pid[:n_cut], self.k, c_l[:n_cut], c_w[:n_cut])
         selfs = _split(s_pid[:n_self], self.k, s_l[:n_self], s_w[:n_self])
+        reps = _split(r_pid[:n_rep], self.k, r_l[:n_rep], r_g[:n_rep], r_w[:n_rep])
         out: dict[int, Payload] = {}
         for p in range(self.k):
-            pl = Payload(p, news[p][0], *ints[p], *cuts[p], *selfs[p])
+            pl = Payload(p, news[p][0], *ints[p], *cuts[p], *selfs[p], *reps[p])
             if pl.records():
                 out[p] = pl
         return out

@@ -30,12 +30,12 @@ class InProcessBackend:
         root = Path(store_root) if store_root else None
         self.workers = [PartitionWorker(p, None if root is None else root / f"p{p}") for p in range(k)]
 
-    def update(self, payloads: dict[int, Payload], budget: int) -> tuple[dict[int, dict], list[float]]:
+    def update(self, payloads: dict[int, Payload], budget: int, lam=None) -> tuple[dict[int, dict], list[float]]:
         out, times = {}, []
         for p, pl in payloads.items():
             t0 = time.perf_counter()
             stats = self.workers[p].update(pl)
-            summ = self.workers[p].summary(budget)
+            summ = self.workers[p].summary(budget, lam)
             summ.update(stats)
             out[p] = summ
             times.append(time.perf_counter() - t0)
@@ -79,7 +79,8 @@ class BatchResult:
 class DSpade:
     def __init__(self, k: int = 4, budget: int = 512, partitioner: str = "affinity", backend=None,
                  store_root: str | None = None, top_m: int = 1, min_density: float = 0.0,
-                 eps: float = 0.1, seed: int = 0, boundary_round: bool = True):
+                 eps: float = 0.1, seed: int = 0, boundary_round: bool = True,
+                 max_size: int | None = None, alert_density: float | None = None):
         self.k = int(k)
         self.budget = int(budget)
         self.router = Router(self.k, partitioner, eps=eps, seed=seed)
@@ -87,6 +88,8 @@ class DSpade:
         self.top_m = int(top_m)
         self.min_density = float(min_density)
         self.boundary_round = bool(boundary_round)
+        self.max_size = max_size
+        self.alert_density = alert_density     # threshold mode for candidates (Theorem 4)
         self.summaries: dict[int, dict] = {}
         self.batch_id = 0
         self.last: BatchResult | None = None
@@ -101,7 +104,7 @@ class DSpade:
         comm["route_records"] = int(sum(pl.records() for pl in payloads.values()))
         # 2. local incremental update (round 1) ---------------------------------------
         t0 = time.perf_counter()
-        summ, times = self.backend.update(payloads, self.budget)
+        summ, times = self.backend.update(payloads, self.budget, self.alert_density)
         tm["local_wall"] = time.perf_counter() - t0
         tm["local_sum"] = float(sum(times))
         tm["local_max"] = float(max(times)) if times else 0.0
@@ -136,15 +139,17 @@ class DSpade:
             ed = np.concatenate([p[1] for p in parts]) if parts else np.empty(0, np.int64)
             ew = np.concatenate([p[2] for p in parts]) if parts else np.empty(0, np.float64)
             es, ed, ew = aggregate_pairs(es, ed, ew)
-            coord = peel_candidates(cand_gid, cand_a, es, ed, ew, self.top_m, self.min_density)
+            coord = peel_candidates(cand_gid, cand_a, es, ed, ew, self.top_m, self.min_density,
+                                    max_size=self.max_size)
             tm["coordinate"] = time.perf_counter() - t0
         # 4. answer and certificate ---------------------------------------------------
         local_best = best_local["L"] if best_local else 0.0
         if best_local is not None and local_best > coord["density"]:
             vertices = np.sort(self.backend.suffix_gids(best_local["pid"], best_local["L_start"]))
             density, source = float(local_best), f"local:{best_local['pid']}"
-            communities = [{"vertices": vertices, "density": density}] + [
-                c for c in coord["communities"] if not np.isin(c["vertices"], vertices).any()]
+            communities = [c for c in coord["communities"] if not np.isin(c["vertices"], vertices).any()]
+            if self.max_size is None or vertices.size <= self.max_size:
+                communities = [{"vertices": vertices, "density": density}] + communities
             communities = communities[:max(self.top_m, 1)]
         else:
             vertices, density, source = coord["vertices"], float(coord["density"]), "coordinator"
