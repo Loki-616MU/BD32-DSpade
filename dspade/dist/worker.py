@@ -61,6 +61,22 @@ def _rep_collect(head, nxt, rg, rw, gid, cand_l, cand_sorted):
     return s, d, w
 
 
+@njit(cache=True)
+def _suffix_weight(seq, rank, head, nxt, nbr, wt, self_w, cnt):
+    """f of the last ``cnt`` vertices of the peeling order, from their own weights and edges."""
+    own = 0.0
+    twice = 0.0
+    for i in range(cnt):
+        u = seq[i]                      # the peeler stores the order reversed: seq[0] is removed last
+        own += self_w[u]
+        e = head[u]
+        while e >= 0:
+            if rank[nbr[e]] < cnt:
+                twice += wt[e]
+            e = nxt[e]
+    return own + 0.5 * twice
+
+
 def aggregate_pairs(s, d, w):
     """Sum parallel edges; returns one record per unordered pair."""
     if s.size == 0:
@@ -107,6 +123,7 @@ class PartitionWorker:
         n = n_old + n_new
         gid = self.aux.array("gid", np.int64, n)
         chi = self.aux.array("chi", np.float64, n)
+        self_w = self.aux.array("self_w", np.float64, n)     # true vertex weight a_u (self-loops)
         head = self.aux.array("rep_head", np.int64, n, fill=-1)
         gid[n_old:n] = pl.new_gids
         # ghost weight: every cut edge raises the vertex weight of its local endpoint
@@ -121,6 +138,8 @@ class PartitionWorker:
         stats = self.peeler.apply(pl.isrc, pl.idst, pl.iw, n_new=n_new, vw_idx=vw_idx, vw_val=vw_val)
         if pl.cl.size:
             np.add.at(chi, pl.cl, pl.cw)
+        if pl.sl.size:
+            np.add.at(self_w, pl.sl, pl.sw)
         if pl.rl.size:
             mr = int(self.aux.meta["mr"])
             nxt = self.aux.array("rep_next", np.int64, mr + pl.rl.size)
@@ -141,8 +160,9 @@ class PartitionWorker:
         Candidates are the last ``budget`` vertices of the local sequence. With an alert
         threshold ``lam`` the candidate suffix starts no earlier than the first vertex whose
         removal weight reaches ``lam``: fewer candidates are sent when few vertices matter, and
-        ``theta < lam`` then certifies that no community of density >= lam is hidden in this
-        partition (docs/BOUND.md, Theorem 4).
+        ``theta < lam`` then certifies that every set whose vertices all have peeling weight
+        >= lam inside the set (an optimal set of density >= lam is one) lies inside the
+        candidates (docs/BOUND.md, Theorem 4).
         """
         t0 = time.perf_counter()
         n = self.n
@@ -164,7 +184,7 @@ class PartitionWorker:
             above = np.flatnonzero(delta >= lam)
             start = max(start, int(above[0]) if above.size else n)
         cand_l = order[start:]
-        a_true = np.maximum(self.peeler.vertex_weight()[cand_l] - chi[cand_l], 0.0)
+        a_true = np.array(self.aux.array("self_w", np.float64, n)[cand_l])
         cache = self.aux.array("cand_l", np.int64, cand_l.size)
         cache[:cand_l.size] = cand_l
         self.aux.meta["n_cand"] = int(cand_l.size)
@@ -196,7 +216,14 @@ class PartitionWorker:
                                self.aux.array("gid", np.int64, n), cand_l, cand_sorted)
         return aggregate_pairs(s, d, w)
 
-    def suffix_gids(self, start: int) -> np.ndarray:
-        """Global ids of the suffix ``order[start:]`` (used when a local set is the answer)."""
-        gid = self.aux.array("gid", np.int64, self.n)
-        return gid[self.peeler.order()[int(start):]].copy()
+    def suffix(self, start: int) -> tuple[np.ndarray, float]:
+        """Global ids and true density of the suffix ``order[start:]`` (a local set as the answer).
+
+        The density is recomputed from the vertices' own weights and internal edges, not from
+        ghost weight minus cut weight, so it is exact for any range of weights."""
+        n = self.n
+        cnt = n - int(start)
+        gid = self.aux.array("gid", np.int64, n)
+        p = self.peeler
+        f = _suffix_weight(p.seq, p.rank, p.head, p.nxt, p.nbr, p.wt, self.aux.array("self_w", np.float64, n), cnt)
+        return gid[p.order()[int(start):]].copy(), float(f) / max(1, cnt)

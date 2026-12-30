@@ -69,15 +69,21 @@ vertices.
 $f(T)=f'_p(T)-\sum_{u\in T}\chi(u)$ is its true weight in $G$. $S_H\subseteq C$ and $H$ is the induced
 subgraph, so $g_H(S_H)=g(S_H)$. $\qquad\blacksquare$
 
+*Implementation note.* The correction subtracts two sums of similar size, which loses digits when cut
+weights are many orders of magnitude larger than internal weights. The partitions therefore use the
+corrected value only to *choose* their best suffix; when a local suffix becomes the answer, its density is
+recomputed from its own vertex weights and internal edges (`PartitionWorker.suffix`), and the candidates'
+true vertex weights are kept in their own array instead of being recovered as $a'_u-\chi(u)$.
+
 **Theorem 2 (certificate without communication).** $g^*\le U=\max_pU_p$.
 
 *Proof.* Take $p$ with $S^*\cap V_p\neq\emptyset$ and let $u$ be the first vertex of $S^*\cap V_p$ in
 $\sigma_p$, removed at step $i$ from a remaining set $R\supseteq S^*\cap V_p$. Then
 
-$$\delta'_{p,i}=a_u+\chi(u)+\sum_{v\in R,\,(u,v)\in E_p}c_{uv}\;\ge\;a_u+\sum_{v\in S^*\setminus V_p}c_{uv}+\sum_{v\in S^*\cap V_p}c_{uv}=w_u(S^*)\ge g^* .\qquad\blacksquare$$
+$$\delta'_{p,i}=a_u+\chi(u)+\sum_{v\in R,\,(u,v)\in E_p}c_{uv}\;\ge\;a_u+\sum_{v\in S^*\setminus V_p,\,(u,v)\in E}c_{uv}+\sum_{v\in S^*\cap V_p,\,(u,v)\in E}c_{uv}=w_u(S^*)\ge g^* .\qquad\blacksquare$$
 
-**Theorem 3 (local guarantee, no boundary round).** Let $T'_p$ be the suffix of $\sigma_p$ with the largest
-*ghost* density and $\bar\chi=\max_p\frac{1}{|T'_p|}\sum_{u\in T'_p}\chi(u)\le\chi_{\max}=\max_u\chi(u)$. Then
+**Theorem 3 (local guarantee, no boundary round).** For every non-empty partition let $T'_p$ be the suffix
+of $\sigma_p$ with the largest *ghost* density and $\bar\chi=\max_p\frac{1}{|T'_p|}\sum_{u\in T'_p}\chi(u)\le\chi_{\max}=\max_u\chi(u)$. Then
 
 $$\max_pL_p\;\ge\;\tfrac12 g^*-\bar\chi .$$
 
@@ -87,7 +93,8 @@ $g'_{p_0}(S^*\cap V_{p_0})\ge g^*$, and by Lemma 1 on $G'_{p_0}$, $g'_{p_0}(T'_{
 density is $g'_{p_0}(T'_{p_0})$ minus its average cut weight, and $L_{p_0}$ is at least that. $\qquad\blacksquare$
 
 With no cut edges ($k=1$, or a partition that separates no edge) this is exactly Spade's guarantee
-$g\ge g^*/2$. The loss term is the cut weight *of the reported set*, which the partitions know.
+$g\ge g^*/2$. The loss term $\bar\chi$ is the average cut weight of a partition's densest *ghost* suffix
+$T'_p$ (the largest such value over the partitions), a quantity every partition knows and reports.
 
 **Theorem 4 (coverage).** Let $D\subseteq V$ and $\lambda$ be such that $w_u(D)\ge\lambda$ for all $u\in D$.
 If $\lambda>\theta$ then $D\subseteq C$. In particular, if $g^*>\theta$ then $S^*\subseteq C$.
@@ -107,8 +114,11 @@ $D\cap V_p$ is a candidate too. For $S^*$ use $w_u(S^*)\ge g^*$. $\qquad\blacksq
 
 *Proof.* (1) If $g^*>\theta$, Theorem 4 gives $S^*\subseteq C$, so $g^*=g^*(H)\le U_H$ by Lemma 2 on $H$;
 otherwise $g^*\le\theta$. Combine with Theorem 2. (2) $g^*\ge g(\hat S)>\theta$, so $S^*\subseteq C$ and
-Lemma 1 on $H$ gives $g(\hat S)\ge g(S_H)\ge g^*(H)/2=g^*/2$. (3) Lemma 1 on $H$, then
-$g(S^*\cap C)\ge f(S^*\cap C)/|S^*|$; the last inequality is Theorem 3. $\qquad\blacksquare$
+Lemma 1 on $H$ gives $g(\hat S)\ge g(S_H)\ge g^*(H)/2=g^*/2$. (3) If $S^*\cap C=\emptyset$ then
+$\ell_C=g^*$ and the claim is $g(\hat S)\ge 0$. Otherwise Lemma 1 on $H$ gives
+$g(\hat S)\ge\tfrac12\max_{S\subseteq C}g(S)\ge\tfrac12 g(S^*\cap C)$, and
+$g(S^*\cap C)=f(S^*\cap C)/|S^*\cap C|\ge f(S^*\cap C)/|S^*|=g^*-\ell_C$ because $f\ge 0$. The last
+inequality is Theorem 3. $\qquad\blacksquare$
 
 **Corollary 6 (versus exact peeling).** Let $S_{ex}$ be the output of exact peeling of $G$, so
 $g^*/2\le g(S_{ex})\le g^*$. Then, after every batch,
@@ -116,14 +126,16 @@ $g^*/2\le g(S_{ex})\le g^*$. Then, after every batch,
 $$\tfrac12\,g(S_{ex})-\min\{\bar\chi,\ \tfrac12\ell_C\}\;\le\;g(\hat S)\;\le\;2\,g(S_{ex}),\qquad g(S_{ex})-g(\hat S)\;\le\;\bar U-g(\hat S),$$
 
 and in the covered case $g(\hat S)\ge\tfrac12\,g(S_{ex})$. The right-hand gap $\bar U-g(\hat S)$ and the
-ratio $\rho=g(\hat S)/\bar U\le g(\hat S)/g^*$ are **computed online** from quantities the system already
+ratio $\rho=g(\hat S)/\bar U\le g(\hat S)/g^*\le g(\hat S)/g(S_{ex})$ are **computed online** from quantities the system already
 has, so every reported answer carries a certified approximation ratio, without ever running exact peeling.
 
 **Why the cut term cannot be dropped (tightness of the local phase).** Take a clique $K_m$ with unit
 weights, $g^*=(m-1)/2$, split evenly over $k$ partitions. Each partition sees $K_{m/k}$, so
-$\max_pL_p=(m/k-1)/2\approx g^*/k$: without a boundary round the answer degrades with $k$. With
-$B\ge m/k$ the ghost weights $\chi(u)=m-m/k$ put every clique vertex at the end of its local sequence, the
-coordinator receives the whole clique and returns $g^*$ exactly.
+$\max_pL_p=(m/k-1)/2\approx g^*/k$: without a boundary round the answer degrades with $k$, so some
+term that depends on the cut is unavoidable (the example shows the degradation, not that the constant in
+front of $\bar\chi$ is the best possible). With $B\ge m/k$, and as long as no other vertex of a partition
+has a removal weight above the clique's, the ghost weights $\chi(u)=m-m/k$ put every clique vertex at the
+end of its local sequence, the coordinator receives the whole clique and returns $g^*$ exactly.
 
 ## 4. Communication bound
 
@@ -131,8 +143,8 @@ coordinator receives the whole clique and returns $g^*$ exactly.
 
 | Step | Records sent |
 | --- | --- |
-| routing the batch | $\le 2|\Delta E|$ (an internal edge to one partition, a cut edge to two) |
-| local summaries (round 1) | $\le kB$ candidate ids $+\ O(k)$ scalars |
+| routing the batch | $\le 4|\Delta E|$ (an internal edge to one partition, a cut edge to two, and at most two new-vertex placements per edge) |
+| local summaries (round 1) | $\le kB$ candidate (id, vertex weight) pairs $+\ O(k)$ scalars |
 | candidate set broadcast | $\le kB$ ids to each of $k$ partitions |
 | candidate edges (round 2) | at most $2\min\{|E|,\binom{kB}{2}\}$ aggregated pair records |
 
@@ -143,8 +155,13 @@ partition ever receives another partition's adjacency lists or peeling sequence.
 *Proof.* Counting. Every edge is kept in the *report list* of exactly one endpoint (the one with the
 smaller degree when the edge arrived), so it is emitted by one partition; a partition sums parallel edges
 of a pair before sending, and a pair can be reported by at most the two partitions of its endpoints.
-The work of a partition in round 2 is the total length of the report lists of its candidates, which
-excludes the long adjacency lists of hubs. $\qquad\blacksquare$
+$\qquad\blacksquare$
+
+The work of a partition in round 2 is the total length of the report lists of its candidates (one binary
+search in $C$ per entry) plus sorting the entries found. An edge between a popular account and an ordinary
+one sits in the ordinary account's list, so the long adjacency list of a star-like hub is never walked.
+This is a heuristic for payment graphs, not a worst-case bound: a vertex whose neighbours all had a higher
+degree when its edges arrived keeps all of them.
 
 ## 5. The bounds do not drift over time
 
@@ -159,21 +176,45 @@ valid sequence. $\qquad\blacksquare$
 
 ### 5.1 Incremental reordering (Spade, generalised to a batch with vertex-weight increases)
 
-For one partition, let the old valid sequence be $u_1,\dots,u_n$ with weights $\delta_i$. A batch only
-*raises* weights. The pass scans positions upward from the first changed vertex and keeps a heap $T$ of
-*postponed* vertices with their current peeling weight (in the set of vertices not yet emitted). At the next
-old vertex $u_j$:
+For one partition, let the old valid sequence be $u_1,\dots,u_n$ with removal weights $\delta_i$ and old
+suffixes $S^{old}_j=\{u_j,\dots,u_n\}$. A batch only *raises* weights ($a\ge 0$, $c>0$).
 
-- if its current weight exceeds $\delta_j$ (it gained a new edge to a vertex still present, a vertex-weight
-  increase, or an old neighbour of it is postponed in $T$), it is pushed into $T$;
-- otherwise its weight is still $\delta_j$; if $\min T<\delta_j$ the top of $T$ is emitted, else $u_j$ is emitted.
+*New vertices* are put at the front of the sequence with $\delta=0$ before the batch is applied. That is
+valid: a vertex without edges and weight has peeling weight $0$, the minimum possible.
 
-When $T$ is empty the pass jumps to the next changed position; the untouched remainder keeps its order.
+*Credits.* Inserting the batch gives every vertex a credit $\mathrm{inc}(u)$ and a counter
+$\mathrm{cnt}(u)$ of its entries: an added vertex weight credits its vertex; a new edge credits the endpoint
+that is removed *earlier* in the old sequence (only that endpoint sees the edge at its removal time).
 
-*Validity.* Let $R$ be the set not yet emitted; $R\supseteq S^{old}_{j-1}$ restricted to unscanned vertices, so
-every unscanned $u_m$ ($m\ge j$) has current weight at least its old weight in $S^{old}_{j-1}$, which is at
-least $\delta_j$. Emitting $u_j$ at weight $\delta_j\le\min T$ is therefore a minimum of $R$; emitting the top
-$t$ of $T$ with weight below $\delta_j$ is a minimum of $R$ for the same reason. $\qquad\blacksquare$
+*The pass* scans positions upward from the first credited vertex. It keeps a heap $T$ of *postponed*
+vertices with their current peeling weight in the set $R$ of vertices not yet emitted. When the scan is at
+position $j$, $R=T\sqcup S^{old}_j$. At $u_j$:
+
+- if $\mathrm{cnt}(u_j)>0$, the vertex is pushed into $T$ with weight $\delta_j+\mathrm{inc}(u_j)$, and every
+  unscanned neighbour $y$ receives the credit $c_{u_jy}$ (the postponed vertex is still present at $y$'s turn);
+- otherwise, if $\min T<\delta_j$, the top $t$ of $T$ is emitted with its current weight; the weights of its
+  neighbours in $T$ are lowered and the credits it gave to unscanned neighbours are taken back;
+- otherwise $u_j$ is emitted with $\delta_j$.
+
+When $T$ is empty the pass jumps to the next credited position; the untouched remainder keeps its order.
+
+*Invariant.* For every unscanned vertex $y$,
+$\mathrm{inc}(y)=\Delta a_y+\sum_{\text{new }(y,z),\ z\text{ later than }y}c_{yz}+\sum_{t\in T}c_{ty}$ and
+$\mathrm{cnt}(y)$ is the number of terms. It holds after the insertion ($T=\emptyset$) and is kept by a push
+(which adds the terms of the pushed vertex, new edges included) and by a pop (which removes them). Hence at
+the scan front the current weight of $u_j$ in $R$ is exactly $\delta_j+\mathrm{inc}(u_j)$: $\delta_j$ is its
+old weight in $S^{old}_j$, the first two terms are what the batch added inside $S^{old}_j$, the third is its
+weight towards $T$. In particular $\mathrm{cnt}(u_j)=0$ means that the weight is still $\delta_j$ *and*
+$u_j$ has no neighbour in $T$.
+
+*Validity.* Every unscanned $u_m$ ($m>j$) has current weight in $R$ at least its old weight in
+$S^{old}_j$ (weights only grew and $R\supseteq S^{old}_j$), which is at least $\delta_j$ because the old
+sequence was valid. So when $u_j$ is emitted with $\mathrm{cnt}(u_j)=0$ and $\delta_j\le\min T$ it is a
+minimum of $R$, and since it has no neighbour in $T$ no weight in $T$ changes. When the top $t$ of $T$ is
+emitted with weight below $\delta_j$ it is a minimum of $R$ for the same reason. *Jump.* Credits created
+during the pass all come from members of $T$ and are taken back when they leave; with $T=\emptyset$ only
+insertion credits are left, so no vertex between the scan front and the next credited position has a changed
+weight, $R$ equals the old suffix there, and the old order stays valid. $\qquad\blacksquare$
 
 The implementation (`dspade/core/fast.py`) is additionally property-tested: after every batch of random
 streams the sequence is checked from first principles with `is_valid_peeling`.

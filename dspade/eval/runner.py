@@ -61,8 +61,11 @@ def batch_bounds(m: int, batch_size: int, warmup: int = 0):
 
 def run_accuracy(src, dst, w, node_label=None, *, k=4, budget=512, partitioner="affinity", batch_size=10_000,
                  warmup=0, top_m=1, max_size=None, alert_density=None, boundary_round=True, exact_every=1, max_batches=None,
-                 single=True, store_root=None, seed=0, tag=None) -> pd.DataFrame:
+                 single=True, store_root=None, seed=0, tag=None, exact_cache=None) -> pd.DataFrame:
     """Replay the stream and record, per micro-batch, the error against exact peeling.
+
+    ``exact_cache`` (a dict) keeps the exact results per stream prefix, so several configurations
+    replayed over the same batches pay for exact peeling once.
 
     ``src``/``dst`` must be first-appearance labelled (see :func:`first_appearance`).
     """
@@ -97,13 +100,19 @@ def run_accuracy(src, dst, w, node_label=None, *, k=4, budget=512, partitioner="
             row.update(g_inc=g_inc, t_inc=time.perf_counter() - t0, inc_scanned=int(st.get("scanned", 0)))
         # --- exact peeling of everything seen so far
         if exact_every and (b % exact_every == 0 or b == len(bounds) - 1):
-            t0 = time.perf_counter()
-            ex = static_peel_fast(n_now, src[:hi], dst[:hi], w[:hi])
-            start, g_ex = best_suffix(ex.delta)
-            row["t_exact"] = time.perf_counter() - t0
-            s_ex = ex.order[start:]
+            if exact_cache is not None and hi in exact_cache:
+                g_ex, s_ex, ub_ex, t_ex = exact_cache[hi]
+            else:
+                t0 = time.perf_counter()
+                ex = static_peel_fast(n_now, src[:hi], dst[:hi], w[:hi])
+                start, g_ex = best_suffix(ex.delta)
+                t_ex = time.perf_counter() - t0
+                s_ex, ub_ex = ex.order[start:].copy(), float(ex.delta.max())
+                if exact_cache is not None:
+                    exact_cache[hi] = (g_ex, s_ex, ub_ex, t_ex)
+            row["t_exact"] = t_ex
             row.update(g_exact=g_ex, size_exact=int(s_ex.size), ratio=res.density / g_ex if g_ex > 0 else 1.0,
-                       jaccard=jaccard(res.vertices, s_ex), ub_exact=float(ex.delta.max()))
+                       jaccard=jaccard(res.vertices, s_ex), ub_exact=ub_ex)
             if inc is not None:
                 row["ratio_inc"] = row["g_inc"] / g_ex if g_ex > 0 else 1.0
             if node_label is not None:

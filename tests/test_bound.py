@@ -70,7 +70,7 @@ def test_theorems_on_small_graphs(partitioner, k, budget):
             assert res.density <= 2 * ex["density"] + tol
             assert ex["density"] - res.density <= res.ub - res.density + tol
             # Theorem 7: bounded communication
-            assert res.comm["summary_records"] <= k * (budget + 6)
+            assert res.comm["summary_records"] <= k * (budget + 8)
             assert res.n_candidates <= k * budget
             assert res.comm["edge_records"] <= res.n_candidates * (res.n_candidates - 1)   # <= 2 per pair
             if k == 1 or budget >= n_seen:
@@ -150,3 +150,64 @@ def test_affinity_cuts_less_than_hash():
         assert sizes.max() <= 1.6 * sizes.sum() / 4 + 40          # balanced
     assert cut["hash"] > 0.6
     assert cut["affinity"] < 0.5 * cut["hash"]
+
+
+# ---------------------------------------------------------------- cases found by the independent review
+def _true_density(vertices, src, dst, w):
+    inside = np.isin(src, vertices) & np.isin(dst, vertices)
+    return float(np.sum(np.asarray(w)[inside])) / max(1, len(vertices))
+
+
+def test_reported_density_is_exact_with_huge_cut_weights():
+    """Ghost weight minus cut weight loses digits; the answer's density must not."""
+    s = np.array([0, 0, 0, 1, 1, 1, 0])
+    d = np.array([2, 2, 2, 2, 2, 2, 1])
+    w = np.array([1e15, 0.1, 0.1, 1e15, 0.1, 0.1, 0.2])
+    for budget in (0, 2):
+        eng = DSpade(k=2, budget=budget, partitioner="hash", seed=0)
+        for i in range(len(s)):
+            res = eng.process_batch(s[i:i + 1], d[i:i + 1], w[i:i + 1])
+            if res.size:
+                true = _true_density(res.vertices, s[:i + 1], d[:i + 1], w[:i + 1])
+                assert abs(res.density - true) <= 1e-9 * max(1.0, true)
+
+
+def test_answer_is_never_empty_on_a_graph_with_edges():
+    eng = DSpade(k=4, budget=2, partitioner="hash", seed=0, alert_density=4.306244138982549)
+    res = eng.process_batch(np.array([0, 0, 1, 3, 2, 5]), np.array([1, 1, 2, 4, 0, 3]), np.ones(6))
+    assert res.size > 0
+    eng = DSpade(k=4, budget=2, partitioner="hash", seed=0, boundary_round=False)
+    res = eng.process_batch(np.array([0, 0, 1, 3, 2, 5]), np.array([1, 1, 2, 4, 0, 3]), np.ones(6))
+    assert res.size > 0
+
+
+def test_routing_sends_at_most_four_records_per_edge():
+    rng = np.random.default_rng(3)
+    eng = DSpade(k=3, budget=8, partitioner="hash")
+    nxt = 0
+    for _ in range(20):
+        m = int(rng.integers(1, 12))
+        hi = nxt + 2 * m
+        s = rng.integers(0, hi, m)
+        d = rng.integers(0, hi, m)
+        # first-appearance labelling: relabel so that ids appear in order
+        ids = {}
+        for x in np.stack([s, d], 1).ravel():
+            ids.setdefault(int(x) if int(x) < nxt else ("new", int(x)), None)
+        mp = {}
+        for key in ids:
+            if isinstance(key, tuple):
+                mp[key[1]] = nxt
+                nxt += 1
+        s = np.array([mp.get(int(x), int(x)) for x in s])
+        d = np.array([mp.get(int(x), int(x)) for x in d])
+        res = eng.process_batch(s, d, rng.random(m) + 0.1)
+        assert res.comm["route_records"] <= 4 * m
+
+
+def test_rejects_weights_that_break_the_model():
+    eng = DSpade(k=2, budget=4)
+    with pytest.raises(ValueError):
+        eng.process_batch(np.array([0]), np.array([1]), np.array([0.0]))
+    with pytest.raises(ValueError):
+        eng.process_batch(np.array([0]), np.array([1]), np.array([np.nan]))

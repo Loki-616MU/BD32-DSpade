@@ -86,3 +86,27 @@ def test_mongo_sink_is_idempotent(stream):
     assert sink.coll.count_documents({}) == len(docs)
     top = sink.coll.find_one(sort=[("density", -1)])
     assert top["accounts"] and top["certified_ratio"] <= 1.0
+
+
+def test_mongo_sink_against_a_real_server(stream):
+    """Runs only when MONGO_URI points at a MongoDB server (see README)."""
+    import os
+    import uuid
+    uri = os.environ.get("MONGO_URI")
+    if not uri:
+        pytest.skip("MONGO_URI not set")
+    eng = DSpade(k=2, budget=128, top_m=3, max_size=100)
+    res = eng.process_batch(stream.src, stream.dst, stream.w)
+    docs = make_alert_docs(res, "upi-test", min_density=1.0)
+    name = "alerts_test_" + uuid.uuid4().hex[:8]
+    sink = MongoAlertSink(uri, db="dspade_test", collection=name)
+    try:
+        sink.write(docs)
+        sink.write(docs)
+        assert sink.coll.count_documents({}) == len(docs)
+        top = sink.coll.find_one(sort=[("density", -1)])
+        assert top["accounts"] == [int(v) for v in res.communities[top["rank"]]["vertices"]]
+        assert "stream_1_batch_id_1" in sink.coll.index_information()
+    finally:
+        sink.coll.drop()
+        sink.close()

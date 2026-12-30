@@ -36,10 +36,10 @@ from dspade.eval.weights import edge_weights  # noqa: E402
 
 PROFILES = {
     "quick": dict(upi_tx=300_000, upi_users=30_000, upi_merch=1_500, paysim_rows=300_000, e1_batches=40,
-                  acc_batches=20, lat_batches=15, scale_tx=[200_000, 500_000], cores=[1, 2], gf_edges=50_000),
+                  acc_batches=20, lat_batches=15, scale_tx=[200_000, 500_000], cores=[1, 2], gf_edges=[50_000]),
     "full": dict(upi_tx=2_000_000, upi_users=200_000, upi_merch=10_000, paysim_rows=None, e1_batches=200,
                  acc_batches=40, lat_batches=30, scale_tx=[1_000_000, 2_000_000, 5_000_000, 10_000_000],
-                 cores=[1, 2, 4], gf_edges=1_000_000),
+                 cores=[1, 2, 4], gf_edges=[100_000, 1_000_000]),
 }
 
 
@@ -119,9 +119,11 @@ def e2_accuracy(ds, prof, scheme="FD"):
     configs += [dict(k=4, budget=b, partitioner="hash") for b in (64, 512, 2048)]
     configs += [dict(k=k, budget=512, partitioner="affinity", boundary_round=False) for k in (2, 4, 8, 16)]
     frames = []
+    cache = {}
     for i, cfg in enumerate(configs):
         t0 = time.perf_counter()
-        df = run_accuracy(src, dst, w, lab, batch_size=bs, top_m=12, max_size=200, exact_every=2, single=(i == 0), **cfg)
+        df = run_accuracy(src, dst, w, lab, batch_size=bs, top_m=12, max_size=200, exact_every=1, single=(i == 0),
+                          exact_cache=cache, **cfg)
         df["dataset"], df["scheme"], df["config"] = ds["name"], scheme, i
         frames.append(df)
         ok = df.dropna(subset=["g_exact"])
@@ -132,28 +134,33 @@ def e2_accuracy(ds, prof, scheme="FD"):
 
 
 def e2_detection(ds, prof):
-    """Detection F1 of the reported communities, per suspiciousness scheme, DSpade vs exact peeling."""
+    """Detection F1 of the reported communities, per suspiciousness scheme, DSpade vs exact peeling.
+
+    Both methods produce one ranked list of up to 25 communities; ``top_m`` takes its first m."""
     from dspade.dist.coordinator import peel_candidates
     from dspade.dist.worker import aggregate_pairs
     src, dst, lab, n = ds["src"], ds["dst"], ds["label"], ds["n"]
+    tops = (1, 3, 6, 12, 25)
     rows = []
+
+    def add(scheme, method, comms):
+        for top_m in tops:
+            flagged = union_vertices(comms[:top_m])
+            pr = prf(flagged, lab)
+            rows.append(dict(dataset=ds["name"], scheme=scheme, top_m=top_m, method=method, f1=pr["f1"],
+                             precision=pr["precision"], recall=pr["recall"], flagged=int(flagged.size),
+                             communities=min(top_m, len(comms))))
+
     for scheme in ("DG", "DW", "FD"):
         w = weights(ds, scheme)
         s, d, ww = aggregate_pairs(src, dst, w)
-        for top_m in (1, 3, 6, 12, 25):
-            ex = peel_candidates(np.arange(n), np.zeros(n), s, d, ww, top_m=top_m, max_size=200)
-            pe = prf(union_vertices(ex["communities"]), lab)
-            row = dict(dataset=ds["name"], scheme=scheme, top_m=top_m, method="exact", f1=pe["f1"],
-                       precision=pe["precision"], recall=pe["recall"], flagged=int(union_vertices(ex["communities"]).size))
-            rows.append(row)
-            for budget in (512, 2048):
-                eng = DSpade(k=4, budget=budget, partitioner="affinity", top_m=top_m, max_size=200)
-                for lo, hi in batch_bounds(len(src), max(1, len(src) // prof["acc_batches"])):
-                    res = eng.process_batch(src[lo:hi], dst[lo:hi], w[lo:hi])
-                ph = prf(union_vertices(res.communities), lab)
-                rows.append(dict(dataset=ds["name"], scheme=scheme, top_m=top_m, method=f"dspade_B{budget}", f1=ph["f1"],
-                                 precision=ph["precision"], recall=ph["recall"],
-                                 flagged=int(union_vertices(res.communities).size)))
+        ex = peel_candidates(np.arange(n), np.zeros(n), s, d, ww, top_m=max(tops), max_size=200)
+        add(scheme, "exact", ex["communities"])
+        for budget in (512, 2048):
+            eng = DSpade(k=4, budget=budget, partitioner="affinity", top_m=max(tops), max_size=200)
+            for lo, hi in batch_bounds(len(src), max(1, len(src) // prof["acc_batches"])):
+                res = eng.process_batch(src[lo:hi], dst[lo:hi], w[lo:hi])
+            add(scheme, f"dspade_B{budget}", res.communities)
         log("e2d", ds["name"], scheme, "best F1 exact", max(r["f1"] for r in rows if r["scheme"] == scheme and r["method"] == "exact"),
             "dspade", max(r["f1"] for r in rows if r["scheme"] == scheme and r["method"] != "exact"))
     return pd.DataFrame(rows)
@@ -229,26 +236,30 @@ def e4_graphframes(prof, spark, scheme="FD"):
     """Static distributed peeling (Bahmani et al.) on GraphFrames versus exact peeling and DSpade."""
     from dspade.spark.gf_baseline import bahmani_peel
     rows = []
-    n_tx = prof["gf_edges"]
-    st = make_upi(n_users=n_tx // 10, n_merchants=n_tx // 200, n_tx=n_tx, n_rings=max(4, n_tx // 100_000), seed=2)
-    src, dst, n, lab, _ = first_appearance(st.src, st.dst, st.n_nodes, st.node_label)
-    w = edge_weights(st, scheme)
-    t0 = time.perf_counter()
-    ex = static_peel_fast(n, src, dst, w)
-    t_exact = time.perf_counter() - t0
-    pdf = pd.DataFrame({"src": src, "dst": dst, "w": w})
-    for eps in (0.1, 0.5):
-        out = bahmani_peel(spark, spark.createDataFrame(pdf).repartition(8), eps=eps, collect_vertices=False)
-        rows.append(dict(edges=len(src), nodes=n, method=f"graphframes_bahmani_eps{eps}", seconds=out["seconds"],
-                         density=out["density"], size=out["size"], rounds=out["rounds"], g_exact=ex.best_density))
-        log("gf", rows[-1])
-    eng = DSpade(k=4, budget=512)
-    t0 = time.perf_counter()
-    res = eng.process_batch(src, dst, w)
-    rows.append(dict(edges=len(src), nodes=n, method="dspade_bulk_load", seconds=time.perf_counter() - t0,
-                     density=res.density, size=res.size, rounds=0, g_exact=ex.best_density))
-    rows.append(dict(edges=len(src), nodes=n, method="exact_static_numba", seconds=t_exact, density=ex.best_density,
-                     size=int(n - ex.best_start), rounds=0, g_exact=ex.best_density))
+    for n_tx in prof["gf_edges"]:
+        st = make_upi(n_users=n_tx // 10, n_merchants=n_tx // 200, n_tx=n_tx, n_rings=max(4, n_tx // 100_000), seed=2)
+        src, dst, n, lab, _ = first_appearance(st.src, st.dst, st.n_nodes, st.node_label)
+        w = edge_weights(st, scheme)
+        t0 = time.perf_counter()
+        ex = static_peel_fast(n, src, dst, w)
+        t_exact = time.perf_counter() - t0
+        rows.append(dict(edges=len(src), nodes=n, method="exact_static_numba", seconds=t_exact, density=ex.best_density,
+                         size=int(n - ex.best_start), rounds=0, g_exact=ex.best_density))
+        eng = DSpade(k=4, budget=512)
+        t0 = time.perf_counter()
+        res = eng.process_batch(src, dst, w)
+        rows.append(dict(edges=len(src), nodes=n, method="dspade_bulk_load", seconds=time.perf_counter() - t0,
+                         density=res.density, size=res.size, rounds=0, g_exact=ex.best_density))
+        pdf = pd.DataFrame({"src": src, "dst": dst, "w": w})
+        for eps in (0.5, 0.1):
+            try:
+                out = bahmani_peel(spark, spark.createDataFrame(pdf).repartition(8), eps=eps, collect_vertices=False)
+            except Exception as exc:  # keep what was measured
+                log("gf failed", n_tx, eps, repr(exc)[:300])
+                continue
+            rows.append(dict(edges=len(src), nodes=n, method=f"graphframes_bahmani_eps{eps}", seconds=out["seconds"],
+                             density=out["density"], size=out["size"], rounds=out["rounds"], g_exact=ex.best_density))
+            log("gf", rows[-1])
     return pd.DataFrame(rows)
 
 
@@ -325,23 +336,44 @@ def main():
         log("dataset", ds["info"])
     json.dump({"env": env, "datasets": infos}, open(out / "run_info.json", "w"), indent=1, default=str)
 
-    for name, fn in (("e1", e1_reproduce), ("e2", e2_accuracy), ("e2d", e2_detection)):
+    failed = []
+
+    def guarded(name, fn):
+        t0 = time.perf_counter()
+        try:
+            save(fn(), name)
+        except Exception as exc:  # one failed experiment must not lose the others
+            import traceback
+            traceback.print_exc()
+            failed.append((name, repr(exc)[:300]))
+        log(name, f"{time.perf_counter() - t0:.0f}s")
+
+    for name, fn, fname in (("e1", e1_reproduce, "e1_reproduce"), ("e2", e2_accuracy, "e2_accuracy"),
+                            ("e2d", e2_detection, "e2_detection")):
         if name in exps:
-            save(pd.concat([fn(ds, prof) for ds in datasets], ignore_index=True), {"e1": "e1_reproduce", "e2": "e2_accuracy",
-                                                                                    "e2d": "e2_detection"}[name])
+            for ds in datasets:
+                guarded(f"{fname}_{ds['name']}", lambda ds=ds, fn=fn: fn(ds, prof))
     if "e4" in exps:
-        save(e4_scalability(prof, make, tmp), "e4_scalability")
+        guarded("e4_scalability", lambda: e4_scalability(prof, make, tmp))
     if make is not None and exps & {"e3", "gf", "e5"}:
         spark = make(os.cpu_count() or 2)
     if "e3" in exps:
-        save(pd.concat([e3_latency(ds, prof, spark, tmp) for ds in datasets], ignore_index=True), "e3_latency")
-    if "gf" in exps and spark is not None:
-        save(e4_graphframes(prof, spark), "e4_graphframes")
+        for ds in datasets:
+            guarded(f"e3_latency_{ds['name']}", lambda ds=ds: e3_latency(ds, prof, spark, tmp))
     if "e5" in exps and spark is not None:
-        save(pd.concat([e5_streaming(ds, spark, tmp, mongo_uri=args.mongo or None) for ds in datasets],
-                       ignore_index=True), "e5_streaming")
+        for ds in datasets:
+            guarded(f"e5_streaming_{ds['name']}", lambda ds=ds: e5_streaming(ds, spark, tmp, mongo_uri=args.mongo or None))
+    if "gf" in exps and spark is not None:
+        guarded("e4_graphframes", lambda: e4_graphframes(prof, spark))
     if spark is not None:
         spark.stop()
+    json.dump({"env": env, "datasets": infos, "failed": failed}, open(out / "run_info.json", "w"), indent=1, default=str)
+    for name in ("e1_reproduce", "e2_accuracy", "e2_detection", "e3_latency", "e5_streaming"):
+        parts = sorted(out.glob(f"{name}_*.csv"))
+        if parts:
+            pd.concat([pd.read_csv(f) for f in parts], ignore_index=True).to_csv(out / f"{name}.csv", index=False)
+            for f in parts:
+                f.unlink()
     log("done")
 
 

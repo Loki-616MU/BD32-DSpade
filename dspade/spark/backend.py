@@ -43,7 +43,7 @@ def _task_edges(arg):
 def _task_suffix(arg):
     from dspade.dist.worker import PartitionWorker
     pid, root, start = arg
-    return PartitionWorker(pid, Path(root) / f"p{pid}").suffix_gids(start)
+    return PartitionWorker(pid, Path(root) / f"p{pid}").suffix(start)
 
 
 class SparkBackend:
@@ -76,5 +76,5 @@ class SparkBackend:
         bc.unpersist(blocking=False)
         return [(r[1], r[2], r[3]) for r in res], [r[4] for r in res]
 
-    def suffix_gids(self, pid: int, start: int) -> np.ndarray:
+    def suffix(self, pid: int, start: int):
         return self.sc.parallelize([(pid, self.root, start)], 1).map(_task_suffix).collect()[0]

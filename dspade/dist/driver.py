@@ -49,8 +49,8 @@ class InProcessBackend:
             times.append(time.perf_counter() - t0)
         return parts, times
 
-    def suffix_gids(self, pid: int, start: int) -> np.ndarray:
-        return self.workers[pid].suffix_gids(start)
+    def suffix(self, pid: int, start: int) -> tuple[np.ndarray, float]:
+        return self.workers[pid].suffix(start)
 
 
 @dataclass
@@ -97,6 +97,9 @@ class DSpade:
     def process_batch(self, src, dst, w) -> BatchResult:
         t_all = time.perf_counter()
         tm, comm = {}, {}
+        w = np.asarray(w, dtype=np.float64)
+        if w.size and not (np.isfinite(w).all() and w.min() > 0.0):
+            raise ValueError("edge weights must be finite and > 0 (the peeling model needs c_uv > 0)")
         # 1. route ------------------------------------------------------------------
         t0 = time.perf_counter()
         payloads = self.router.route(src, dst, w)
@@ -109,7 +112,7 @@ class DSpade:
         tm["local_sum"] = float(sum(times))
         tm["local_max"] = float(max(times)) if times else 0.0
         self.summaries.update(summ)
-        comm["summary_records"] = int(sum(s["cand_gid"].size + 6 for s in summ.values() if s["n"]))
+        comm["summary_records"] = int(sum(s["cand_gid"].size + 8 for s in summ.values() if s["n"]))
         live = [s for s in self.summaries.values() if s["n"]]
         U = max((s["U"] for s in live), default=0.0)
         theta = max((s["theta"] for s in live), default=0.0)
@@ -144,9 +147,14 @@ class DSpade:
             tm["coordinate"] = time.perf_counter() - t0
         # 4. answer and certificate ---------------------------------------------------
         local_best = best_local["L"] if best_local else 0.0
-        if best_local is not None and local_best > coord["density"]:
-            vertices = np.sort(self.backend.suffix_gids(best_local["pid"], best_local["L_start"]))
-            density, source = float(local_best), f"local:{best_local['pid']}"
+        use_local = best_local is not None and (local_best > coord["density"] or coord["vertices"].size == 0)
+        if use_local:
+            # the true density of the local set, recomputed from its own edges (Theorem 1)
+            vertices, density = self.backend.suffix(best_local["pid"], best_local["L_start"])
+            use_local = density > coord["density"] or coord["vertices"].size == 0
+        if use_local:
+            vertices = np.sort(vertices)
+            density, source = float(density), f"local:{best_local['pid']}"
             communities = [c for c in coord["communities"] if not np.isin(c["vertices"], vertices).any()]
             if self.max_size is None or vertices.size <= self.max_size:
                 communities = [{"vertices": vertices, "density": density}] + communities
