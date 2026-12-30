@@ -1,0 +1,15 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.hypothesis/
+data/raw/
+data/cache/
+state/
+checkpoints/
+spark-warehouse/
+*.egg-info/
+.mise.local.toml
+kaggle/**/_out/
+metastore_db/
+derby.log
