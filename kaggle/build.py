@@ -11,6 +11,7 @@ access to the repository; it attaches the two public datasets (PaySim, Elliptic)
 study   CPU. The whole evaluation on Spark (experiments/run_all.py, profile "full"), the test
         suite, and a MongoDB server for the alert sink.
 train   GPU. Supervised detectors with and without peeling features (experiments/train_models.py).
+        train_cpu is the same script on a CPU session, for when no GPU session is free.
 """
 from __future__ import annotations
 
@@ -141,6 +142,7 @@ def main() -> None:
     train_slug = sys.argv[3] if len(sys.argv) > 3 else "bd32-dspade-train"
     write("study", owner, "bd32-dspade-study", STUDY.format(profile=profile), gpu=False)
     write("train", owner, train_slug, TRAIN.format(seeds=5), gpu=True)
+    write("train_cpu", owner, "bd32-dspade-train-cpu", TRAIN.format(seeds=5), gpu=False)   # fallback without a GPU
 
 
 if __name__ == "__main__":

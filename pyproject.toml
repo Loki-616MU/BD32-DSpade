@@ -3,18 +3,20 @@ name = "dspade"
 version = "0.1.0"
 description = "Partition-aware incremental dense-subgraph maintenance (distributed Spade) on Apache Spark"
 readme = "README.md"
-requires-python = ">=3.10,<3.13"
+requires-python = ">=3.10"
 license = { text = "MIT" }
 dependencies = [
     "numpy>=1.26",
     "numba>=0.60",
     "pandas>=2.1",
     "pyarrow>=15",
+    "scipy>=1.11",
 ]
 
 [project.optional-dependencies]
-spark = ["pyspark>=3.5,<3.6", "graphframes-py>=0.8.4", "pymongo>=4.6"]
+spark = ["pyspark>=4.0,<5", "graphframes-py>=0.10", "pymongo>=4.6"]
 eval = ["scikit-learn>=1.4", "matplotlib>=3.8"]
+train = ["xgboost>=2.1", "torch>=2.2", "scikit-learn>=1.4"]
 dev = ["pytest>=8", "hypothesis>=6.100", "mongomock>=4.1"]
 
 [build-system]

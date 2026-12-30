@@ -58,7 +58,7 @@ def peel_candidates(cand_gid, cand_a, e_src, e_dst, e_w, top_m: int = 1, min_den
                 communities.append({"vertices": cand_gid[np.sort(comp)], "density": g})
         alive[members] = False
         rounds += 1
-        if len(communities) >= top_m or rounds >= 4 * max(top_m, 1) or alive.sum() < min_size:
+        if len(communities) >= top_m or rounds >= 2 * max(top_m, 1) + 2 or alive.sum() < min_size:
             break
         keep = alive[s] & alive[d]
         if not keep.any():
