@@ -21,7 +21,9 @@ def _split_components(members, s, d, w, a):
     weight = np.bincount(lab, weights=a[members], minlength=n_comp) + np.bincount(lab[ls], weights=lw, minlength=n_comp)
     size = np.bincount(lab, minlength=n_comp)
     order = np.argsort(-weight / size, kind="stable")
-    return [(members[lab == c], float(weight[c] / size[c])) for c in order]
+    by_comp = members[np.argsort(lab, kind="stable")]          # members grouped by component, one sort for all
+    start = np.concatenate([[0], np.cumsum(size)])
+    return [(by_comp[start[c]:start[c + 1]], float(weight[c] / size[c])) for c in order]
 
 
 def peel_candidates(cand_gid, cand_a, e_src, e_dst, e_w, top_m: int = 1, min_density: float = 0.0,

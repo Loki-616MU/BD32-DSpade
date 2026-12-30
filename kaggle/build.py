@@ -114,6 +114,9 @@ SHARDS = {
     "c": [("e2", "upi,elliptic", "c1"), ("e3", "paysim", "c2")],
     "d": [("e4,gf,e5", "upi,paysim,elliptic", "d1")],
     "e": [("e2d", "upi,paysim,elliptic", "e1")],
+    "f": [("e2d", "upi,elliptic", "f1")],
+    "g": [("e2", "paysim", "g1")],
+    "h": [("e2d", "paysim", "h1")],
 }
 
 TRAIN = '''
