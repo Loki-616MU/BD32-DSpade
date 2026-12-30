@@ -125,7 +125,90 @@ MONGO_URI=mongodb://localhost:27017 pytest tests/test_spark.py   # includes a re
 Description, licences and preprocessing: [docs/DATASETS.md](docs/DATASETS.md). The two public
 datasets are not copied into this repository; put them in `data/raw/` or pass their paths.
 
-<!-- RESULTS -->
+<!-- RESULTS:BEGIN -->
+## Results
+
+The numbers below come from Kaggle sessions; all tables are in [experiments/results/kaggle/SUMMARY.md](experiments/results/kaggle/SUMMARY.md) and the raw measurements next to it. The report with the discussion is [report/BD32_Report.docx](report/BD32_Report.docx).
+
+The project reproduced Spade's incremental peeling on one machine (66 to 6,715 times faster than re-peeling for single-edge updates, same densities) and extended it to DSpade, a partition-aware version for Spark in which each partition maintains its own peeling order and talks to a coordinator in two rounds of bounded size.
+
+The approximation bound was proved and is reported online as a certificate. In 2,214 comparisons with exact peeling on PaySim, Elliptic and UPI-like graphs no proved inequality was violated. With four partitions the mean density ratio to exact peeling is at least 0.99 from B = 256, and from B = 4,096 the answer is within 1 % of exact peeling in every batch. The boundary round is what makes this possible: with local sets only, the ratio falls as Theorem 3 predicts.
+
+A micro-batch is 9.5 to 65.1 times cheaper than re-peeling with one core per partition, the cost per batch grows much more slowly than the graph up to 10,051,828 edges, and the complete Structured Streaming job writes its alerts to MongoDB without duplicates. On the UPI-like graph its communities detect the planted rings as well as exact peeling once the budget is large enough (F1 0.894 against 0.857). Where fraud is not dense (PaySim, Elliptic), peeling alone does not detect it, and the peeling state helps a supervised model only when few other features are available. The natural next steps are deletions, a run on a real cluster, and moving accounts between partitions when the placement turns out badly.
+
+**Error against exact peeling for different budgets (k = 4, affinity partitioner, FD weights)**
+
+| Dataset | Budget B | Density ratio, mean | Density ratio, worst batch | Certified ratio, mean | Batches covered | Candidates | Records exchanged per batch |
+|---|---|---|---|---|---|---|---|
+| UPI-like (synthetic) | 64 | 0.879 | 0.314 | 0.207 | 2 % | 256 | 3,739 |
+| UPI-like (synthetic) | 512 | 1.017 | 0.836 | 0.514 | 20 % | 2,048 | 42,630 |
+| UPI-like (synthetic) | 2,048 | 1.005 | 0.985 | 0.689 | 41 % | 8,192 | 157,541 |
+| PaySim | 64 | 1.001 | 1.000 | 0.595 | 0 % | 256 | 1,433 |
+| PaySim | 512 | 1.001 | 1.000 | 0.595 | 0 % | 2,048 | 11,267 |
+| PaySim | 2,048 | 1.001 | 1.000 | 0.595 | 0 % | 8,192 | 44,984 |
+| Elliptic | 64 | 0.892 | 0.706 | 0.463 | 10 % | 256 | 2,191 |
+| Elliptic | 512 | 1.000 | 1.000 | 0.733 | 100 % | 2,048 | 16,132 |
+| Elliptic | 2,048 | 1.000 | 1.000 | 0.733 | 100 % | 8,153 | 55,841 |
+
+![Error against exact peeling](docs/figures/accuracy_budget.png)
+
+**Update latency per micro-batch in milliseconds (k = 4, B = 512, FD weights)**
+
+| Dataset | Batch (edges) | Static re-peel | Incremental, one machine | DSpade, partitions in turn | DSpade, partitions in parallel | DSpade on Spark (local) |
+|---|---|---|---|---|---|---|
+| UPI-like (synthetic) | 100 | 498 | 12.1 | 51.5 | 26.3 | 502 |
+| UPI-like (synthetic) | 1,000 | 538 | 46.8 | 53.9 | 26.4 | 469 |
+| UPI-like (synthetic) | 10,000 | 588 | 213 | 83.0 | 37.8 | 505 |
+| UPI-like (synthetic) | 100,000 | 907 | 630 | 224 | 95.1 | 794 |
+| PaySim | 100 | 3,918 | 179 | 301 | 60.2 | 902 |
+| PaySim | 1,000 | 3,957 | 181 | 307 | 61.6 | 1,015 |
+| PaySim | 10,000 | 4,177 | 197 | 331 | 68.1 | 1,317 |
+| PaySim | 100,000 | 7,148 | 398 | 680 | 167 | 2,147 |
+| Elliptic | 100 | 74.0 | 2.50 | 12.3 | 6.19 | 369 |
+| Elliptic | 1,000 | 84.2 | 3.91 | 13.8 | 6.65 | 411 |
+| Elliptic | 10,000 | 128 | 12.0 | 23.4 | 10.4 | 619 |
+
+![Update latency](docs/figures/latency.png)
+
+**Checks of the proved bounds on all measured batches**
+
+| Check | Count | Expected |
+|---|---|---|
+| Rows with an exact-peeling reference | 2,214 |  |
+| g(DSpade) > upper bound (Theorems 2 and 5.1) | 0 | must be 0 |
+| g(exact peeling) > upper bound (Theorem 5.1) | 0 | must be 0 |
+| covered, yet g(DSpade) < g(exact)/2 (Theorem 5.2, Corollary 6) | 0 | must be 0 |
+| g(DSpade) > 2 g(exact peeling) (Corollary 6) | 0 | must be 0 |
+| g(exact) - g(DSpade) > upper bound - g(DSpade) (Corollary 6) | 0 | must be 0 |
+| g(DSpade) < g(exact)/2 - chi-bar, local sets only (Theorem 3) | 0 | must be 0 |
+| candidates > k x B (Theorem 7) | 0 | must be 0 |
+| candidate pair records > candidates x (candidates - 1) (Theorem 7) | 0 | must be 0 |
+| routing records > 4 x batch edges (Theorem 7) | 0 | must be 0 |
+| k = 1: density differs from exact peeling by more than 0.01 % | 0 | must be 0 |
+
+![Certificate](docs/figures/certificate.png)
+
+**Supervised detectors without and with peeling features (test split, fraud class)**
+
+| Task | Model | Features | F1 (mean ± sd) | Precision | Recall | PR-AUC |
+|---|---|---|---|---|---|---|
+| UPI-like | xgboost | degree | 0.973 ± 0.003 | 0.991 | 0.956 | 0.985 |
+| UPI-like | xgboost | degree+peel | 0.981 ± 0.010 | 0.986 | 0.975 | 0.992 |
+| UPI-like | xgboost | peel_only | 0.974 ± 0.006 | 0.971 | 0.978 | 0.991 |
+| Elliptic | xgboost | local | 0.760 ± 0.015 | 0.851 | 0.689 | 0.775 |
+| Elliptic | xgboost | local+peel | 0.773 ± 0.018 | 0.886 | 0.688 | 0.777 |
+| Elliptic | xgboost | all | 0.741 ± 0.020 | 0.747 | 0.736 | 0.789 |
+| Elliptic | xgboost | all+peel | 0.727 ± 0.008 | 0.715 | 0.740 | 0.788 |
+| Elliptic | xgboost | peel_only | 0.148 ± 0.011 | 0.089 | 0.535 | 0.102 |
+| Elliptic | mlp | all | 0.524 ± 0.018 | 0.501 | 0.551 | 0.353 |
+| Elliptic | mlp | all+peel | 0.522 ± 0.019 | 0.461 | 0.602 | 0.340 |
+| Elliptic | graphsage | all | 0.555 ± 0.041 | 0.538 | 0.580 | 0.544 |
+| Elliptic | graphsage | all+peel | 0.563 ± 0.026 | 0.536 | 0.593 | 0.567 |
+| PaySim | xgboost | tx | 0.455 ± 0.010 | 0.741 | 0.329 | 0.462 |
+| PaySim | xgboost | tx+peel | 0.524 ± 0.057 | 0.721 | 0.412 | 0.575 |
+| PaySim | xgboost | tx+balance | 0.947 ± 0.000 | 0.937 | 0.957 | 0.991 |
+| PaySim | xgboost | tx+balance+peel | 0.934 ± 0.001 | 0.939 | 0.930 | 0.987 |
+<!-- RESULTS:END -->
 
 ## Reproduce the results
 
@@ -160,7 +243,18 @@ python report/make_text.py experiments/results/kaggle <repository url> <commit> 
 node report/build_report.js experiments/results/kaggle docs/figures report/text.json report/BD32_Report.docx
 ```
 
-<!-- LIMITATIONS -->
+<!-- LIMITATIONS:BEGIN -->
+## Limitations
+
+- **Insertions only.** Like the algorithm it extends, DSpade handles new transactions. Deleting or expiring edges (a sliding window) needs a decremental repair of the peeling order, which is not implemented.
+- **The one-half guarantee is certified per batch, not always.** It holds whenever the batch is *covered*. Otherwise the answer is still certified against the upper bound Ū, but that ratio can be loose (PaySim: no batch covered).
+- **The budget B has to be chosen,** and with hash placement on a graph without a compact dense core no practical B is enough (PaySim, Table 8). Reporting many communities needs a much larger budget than finding the densest one (Section 5.6). The affinity placement is greedy and never moves an account later, so a bad early decision stays.
+- **Driver and coordinator are single processes.** The router keeps the partition of every account in memory, and the coordinator peels up to k × B candidates. Both are small compared with the graph, but they are not distributed.
+- **One host, no cluster.** All measurements come from Kaggle sessions with 4 cores each and Spark in local mode. The 'in parallel' times are computed from measured per-partition times, there is no network, and partition state is kept in memory-mapped files on the local disk. On a real cluster the state needs storage that every executor can reach, and recovery of that state after a lost executor is not implemented beyond replay-safe batches.
+- **Single-edge updates can be slow on flat graphs.** On PaySim one insertion scans more than half of the peeling order, because millions of accounts have equal or almost equal peeling weights (Section 5.1). Micro-batches spread this cost over many edges, they do not remove it.
+- **Density is a weak fraud signal on two of the three datasets.** On PaySim and Elliptic neither exact peeling nor DSpade detects the labelled fraud. The UPI-like graphs are synthetic and contain rings by construction; they are not real UPI data.
+- **Baselines and models are modest.** The GraphFrames baseline was run on graphs of up to about a million edges, the FD weights are fixed when an edge arrives, and the neural models are small and not tuned.
+<!-- LIMITATIONS:END -->
 
 ## Licence
 

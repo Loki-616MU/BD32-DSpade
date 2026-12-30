@@ -1,0 +1,384 @@
+{
+ "title_block": [
+  [
+   "Problem ID",
+   "BD-32"
+  ],
+  [
+   "Title",
+   "Distributed Incremental Dense-Subgraph Maintenance"
+  ],
+  [
+   "Course unit",
+   "Unit 4: Graph processing"
+  ],
+  [
+   "Team members",
+   "[Name 1, Roll No.]   [Name 2, Roll No.]   [Name 3, Roll No.]   (to be filled in by the team)"
+  ],
+  [
+   "Repository",
+   "[https://github.com/Loki-616MU/BD32-DSpade](https://github.com/Loki-616MU/BD32-DSpade)"
+  ]
+ ],
+ "problem_table": [
+  [
+   "Problem title",
+   "Distributed Incremental Dense-Subgraph Maintenance"
+  ],
+  [
+   "Base paper",
+   "Jiang et al., *Spade: A Real-Time Fraud Detection Framework on Evolving Graphs*, PVLDB 16(3), 2023, and its demonstration paper in PVLDB 17(12), 2024 ([https://vldb.org/pvldb/vol17/p4253-jiang.pdf](https://vldb.org/pvldb/vol17/p4253-jiang.pdf))"
+  ],
+  [
+   "Limitation of the base paper",
+   "Spade's incremental peeling keeps one peeling sequence in the memory of one machine."
+  ],
+  [
+   "Novelty asked for",
+   "Partition-aware incremental peeling on Spark with bounded cross-partition communication, and a proved approximation bound against exact peeling."
+  ],
+  [
+   "Objectives",
+   "1) Reproduce Spade on samples. 2) Distributed design. 3) Error bound. 4) Evaluation."
+  ],
+  [
+   "Deliverables",
+   "Library, study, report section."
+  ],
+  [
+   "Tools named in the brief",
+   "Spark GraphFrames and Structured Streaming, MongoDB for alerts."
+  ],
+  [
+   "Metrics named in the brief",
+   "Detection F1, per-batch latency; update latency, error against exact peeling, scalability."
+  ],
+  [
+   "Scope rule",
+   "Evaluate incremental scores against exact peeling."
+  ]
+ ],
+ "problem": [
+  "Fraud rings in payment networks show up as unusually dense groups of accounts. Spade finds them by *peeling*: it removes the least connected account again and again and keeps the densest set seen on the way, and it repairs the peeling order after every new transaction instead of starting again. That repair is fast, but the order lives on one machine, so the graph cannot be larger than that machine and the work cannot be shared.",
+  "This project builds **DSpade**, a library that splits the peeling over the partitions of a Spark job. Each partition keeps its own incremental peeling order; per micro-batch the partitions talk to a coordinator in two rounds whose size does not depend on the size of the graph. We prove how far the answer can be from the optimum and from exact peeling, the system reports a certified ratio with every answer, and the study measures the error, the latency and the scalability on PaySim, Elliptic and synthetic UPI-like graphs."
+ ],
+ "fig_architecture": "Block diagram of DSpade. Blue: ingestion and routing. Green: per-partition state. Orange: coordinator. Yellow: outputs.",
+ "method_model": [
+  "**Model (the same as Spade).** Accounts are vertices and transactions are weighted edges; parallel transactions add their weights. Every vertex u has a weight a(u) ≥ 0 and every edge a weight c(u,v) > 0. For a set S of vertices:"
+ ],
+ "method_steps": [
+  "g(S) is the density of S and w(u, S) is the *peeling weight* of u in S. Greedy peeling starts from all vertices, always removes the vertex with the smallest peeling weight and returns the densest set met on the way. Its density is at least half of the optimum g*. Three edge-weighting schemes of the Spade paper are supported: **DG** (every transaction counts 1), **DW** (the transaction's own weight, here log(1 + amount)) and **FD** (Fraudar: 1 / log(deg + 5) of the receiver, so that paying a popular merchant counts little; the weight is fixed when the edge arrives).",
+  "**Step 1: reproduction on one machine.** `dspade.core` contains exact static peeling and Spade's incremental peeling. After a batch of insertions only the affected part of the peeling order is rescanned: vertices whose weight grew are postponed in a heap and re-inserted where they belong. The order is kept in flat arrays with compiled (numba) kernels; a slow pure-Python version serves as the test oracle.",
+  "**Step 2: partition-aware placement.** The router gives every new account to a partition. With the *affinity* partitioner an account joins the partition of the account it first transacts with, under a capacity limit, so that dense groups tend to stay together; the *hash* partitioner is the baseline. An edge inside a partition is an internal edge. An edge between two partitions is a *cut* edge.",
+  "**Step 3: ghost graphs.** A partition never sees the other end of a cut edge. Instead the weight of the cut edge is added to the vertex weight of its own endpoint. The partition therefore peels a *ghost graph*: its internal edges plus vertex weights a'(u) = a(u) + χ(u), where χ(u) is the total cut weight at u. A cut-edge insertion is a vertex-weight increase in two partitions, an internal insertion is an edge insertion in one, and both are handled by the same incremental repair.",
+  "**Step 4: round 1, local update.** Each partition applies its part of the micro-batch and returns a summary of bounded size: its last B vertices in peeling order (the *candidates*, B is the budget), the largest removal weight among its non-candidates θ, the largest removal weight overall U, and its best local set with its true density.",
+  "**Step 5: round 2, boundary round.** The coordinator broadcasts the union C of all candidates (at most k × B vertices for k partitions). Every partition returns only the edges that have both ends in C. So that a popular account's long neighbour list is never scanned, every edge is filed once, at its endpoint of lower degree.",
+  "**Step 6: answer and certificate.** The coordinator peels the candidate graph H = G[C] exactly. The answer Ŝ is the densest of H's set and the partitions' local sets. Together with the answer it reports an upper bound on the optimum and the flag *covered*. Dense communities are split into connected groups and written to the alert store."
+ ],
+ "method_bound": [
+  "The full statements and proofs are in `docs/BOUND.md` of the repository. They were checked by an independent reviewer and by randomised tests that compare the system with the true optimum on small graphs (found by trying every subset). Notation: g* is the optimum density, S_ex the output of exact peeling on one machine, U_H the largest removal weight when H is peeled."
+ ],
+ "method_impl": [
+  "**Spark job.** Structured Streaming reads transaction files as micro-batches (`foreachBatch`, checkpointed). The driver routes the batch; round 1 and round 2 each run as one Spark task per partition. A partition's state lives in memory-mapped files, so a task attaches to it without loading or shipping the graph, and a per-partition batch counter makes a repeated micro-batch harmless. The same engine also runs without Spark (in one process), which is what the unit tests use.",
+  "**Alert store.** Every dense community above the alert density becomes one MongoDB document (accounts, density, certified ratio, batch). Documents are written as upserts keyed by stream, batch and rank, so a micro-batch that Spark delivers twice does not create duplicates.",
+  "**Baselines.** Exact peeling on one machine is the reference required by the scope rule. The static distributed algorithm of Bahmani et al. is implemented on GraphFrames (`aggregateMessages`) as the Spark-native alternative that recomputes from scratch.",
+  "**Supervised detectors (Kaggle).** The peeling state is also read as features of an account: its removal weight, its weighted core number, its rank in the peeling order, the density of the set left when it is removed, and membership of the densest set. XGBoost and a two-layer GraphSAGE are trained with and without these features."
+ ],
+ "tables": {
+  "bound_statements": {
+   "title": "Guarantees proved for DSpade (docs/BOUND.md)",
+   "header": [
+    "Result",
+    "Statement",
+    "Meaning"
+   ],
+   "rows": [
+    [
+     "Theorem 1",
+     "g(Ŝ) is the true density of a real set of accounts, and g(Ŝ) ≤ g*.",
+     "The answer is never an over-estimate."
+    ],
+    [
+     "Theorem 2",
+     "g* ≤ U, the largest local removal weight over all partitions.",
+     "An upper bound without any communication."
+    ],
+    [
+     "Theorem 3",
+     "Best local set ≥ g*/2 − χ̄, where χ̄ is the average cut weight of a partition's densest ghost set.",
+     "Without round 2 the loss is governed by the cut."
+    ],
+    [
+     "Theorem 4",
+     "Every set whose vertices all keep peeling weight > θ inside the set lies inside C. If g* > θ, the optimum lies inside C.",
+     "The candidates cannot miss a sufficiently dense set."
+    ],
+    [
+     "Theorem 5",
+     "g* ≤ Ū = min(U, max(θ, U_H)). If θ < g(Ŝ) ('covered') then g(Ŝ) ≥ g*/2. Always g(Ŝ) ≥ ½(g* − ℓ) and g(Ŝ) ≥ ½g* − χ̄, where ℓ is the share of the optimum's weight outside C.",
+     "Main result: the guarantee of exact peeling, with a certificate computed online."
+    ],
+    [
+     "Corollary 6",
+     "½·g(S_ex) − min(χ̄, ½ℓ) ≤ g(Ŝ) ≤ 2·g(S_ex), and g(S_ex) − g(Ŝ) ≤ Ū − g(Ŝ).",
+     "Error against exact peeling (the scope rule)."
+    ],
+    [
+     "Theorem 7",
+     "Per batch: ≤ 4|ΔE| routing records, ≤ k·B candidate records per direction, ≤ 2·min(|E|, C(kB, 2)) candidate-pair records.",
+     "Traffic does not depend on the number of vertices or on the stored graph."
+    ],
+    [
+     "Theorem 8",
+     "Theorems 1 to 7 hold after every batch.",
+     "The error does not build up over time."
+    ]
+   ],
+   "note": ""
+  },
+  "dataset_links": {
+   "title": "Datasets and links",
+   "header": [
+    "Dataset",
+    "Link",
+    "Licence and source"
+   ],
+   "rows": [
+    [
+     "PaySim",
+     "[https://www.kaggle.com/datasets/ealaxi/paysim1](https://www.kaggle.com/datasets/ealaxi/paysim1)",
+     "CC BY-SA 4.0. Synthetic mobile-money log (Lopez-Rojas et al., 2016)."
+    ],
+    [
+     "Elliptic Bitcoin",
+     "[https://www.kaggle.com/datasets/ellipticco/elliptic-data-set](https://www.kaggle.com/datasets/ellipticco/elliptic-data-set)",
+     "CC BY-NC-ND 4.0. Real Bitcoin transaction graph (Weber et al., 2019)."
+    ],
+    [
+     "Synthetic UPI-like",
+     "Generated by `dspade/data/upi.py` in the repository",
+     "MIT (repository). Fully reproducible from a seed."
+    ]
+   ],
+   "note": ""
+  },
+  "setup": {
+   "title": "Environment and parameters",
+   "header": [
+    "Item",
+    "Value"
+   ],
+   "rows": [
+    [
+     "Study platform",
+     "6 Kaggle CPU sessions run side by side, each 4 cores, Linux-6.18.67+-x86_64-with-glibc2.39"
+    ],
+    [
+     "Software",
+     "Python 3.13.18, Spark (PySpark) 4.0.4 in local mode, GraphFrames 0.12.3, NumPy 2.1.3, Numba 0.61.2, MongoDB 7.0.14"
+    ],
+    [
+     "Training platform",
+     "Kaggle GPU session, Tesla T4; PyTorch 2.11.0+cu130, XGBoost 3.4.1"
+    ],
+    [
+     "Weighting schemes",
+     "DG, DW and FD for the reproduction and for detection; FD for the error, latency and scalability runs"
+    ],
+    [
+     "Reproduction",
+     "Batch sizes 1, 10, 100, 1,000, 10,000 and 100,000 edges; up to 200 batches after loading half of the stream"
+    ],
+    [
+     "Error against exact peeling",
+     "40 micro-batches per dataset; exact peeling of the whole graph after every batch; partitions k = 1, 2, 4, 8, 16; budget B = 16 to 4,096; affinity and hash placement; with and without the boundary round"
+    ],
+    [
+     "Latency",
+     "k = 4, B = 512; batches of 100, 1,000, 10,000 and 100,000 edges after loading half of the stream; 30 batches each"
+    ],
+    [
+     "Scalability",
+     "UPI-like graphs of 1, 2, 5 and 10 million transactions; k = 1, 2, 4, 8; Spark with 1, 2 and 4 cores; GraphFrames baseline (Bahmani et al., ε = 0.5 and 0.1)"
+    ],
+    [
+     "Detection",
+     "Up to 25 communities of at most 200 accounts per method; k = 4, B = 512, 2,048 and 8,192; best number of communities per row"
+    ],
+    [
+     "Streaming job",
+     "50 Parquet files per dataset, one file per trigger, checkpointed; k = 4, B = 4,096; alerts into MongoDB"
+    ],
+    [
+     "Supervised models",
+     "XGBoost (up to 800 trees, depth 6, early stopping, 5 seeds; 3 on PaySim) and MLP / two-layer GraphSAGE (hidden size 256, 300 epochs, 5 seeds); decision threshold chosen on the validation split"
+    ],
+    [
+     "Tests",
+     "61 tests (pytest) passed on a Kaggle session of the same kind before the study"
+    ]
+   ],
+   "note": ""
+  },
+  "objectives": {
+   "title": "Objectives of the brief and what was done",
+   "header": [
+    "Objective",
+    "Outcome"
+   ],
+   "note": "",
+   "rows": [
+    [
+     "1. Reproduce Spade on samples",
+     "`dspade.core`: exact and incremental peeling with DG, DW and FD on samples of all three datasets; same densities as static peeling, 66 to 6,715 times faster for single-edge updates (Section 5.1)."
+    ],
+    [
+     "2. Distributed design",
+     "Partition-aware incremental peeling with ghost graphs, two rounds per micro-batch and at most k × B candidates; Spark backend, Structured Streaming job, MongoDB alert store (Sections 2 and 5.7)."
+    ],
+    [
+     "3. Error bound",
+     "Theorems 1 to 8 with proofs (`docs/BOUND.md`), a certificate computed online, 0 violations in 2,214 measured comparisons (Sections 2.3 and 5.3)."
+    ],
+    [
+     "4. Evaluation",
+     "Update latency, error against exact peeling, scalability with graph size, partitions and cores, detection F1, communication, and supervised detectors trained on Kaggle (Sections 5.2 to 5.8)."
+    ],
+    [
+     "Deliverables",
+     "Library (`dspade`, 61 tests), study (`experiments/`, Kaggle kernels, result tables) and this report."
+    ]
+   ]
+  }
+ },
+ "data_intro": [
+  "The brief names PaySim, Elliptic Bitcoin and synthetic UPI-like graphs. All three are read into one common structure, an *edge stream*: source, destination, weight, time step and labels, sorted by time. Table 3 lists the sizes as used in the study (after preprocessing)."
+ ],
+ "data_desc": [
+  "**PaySim** is a simulated month of mobile-money transactions (6,362,620 rows, 744 hourly steps, 11 columns), calibrated on real logs. 8,213 transactions are labelled as fraud, all of type TRANSFER or CASH_OUT. Accounts are the vertices and transactions the edges. The graph is extremely sparse: most sending accounts appear once, so it contains almost no dense groups. It is the stress test for size and for a graph *without* the structure peeling looks for.",
+  "**Elliptic** is a real Bitcoin graph: 203,769 transactions (vertices) and 234,355 payment flows (edges) over 49 time steps, with 165 anonymised features per transaction. 4,545 transactions are labelled illicit, 42,019 licit and the rest unknown. Edges only connect transactions of the same time step.",
+  "**Synthetic UPI-like graphs** model consumer-to-merchant and person-to-person payments: log-normal user activity, Zipf merchant popularity, log-normal amounts and a daily rhythm. Fraud rings of 30 mule accounts are planted: within a few hours the members send each other several transfers, and also pay popular merchants as camouflage. The members of the rings are the ground truth. The generator scales to tens of millions of transactions and is the dataset on which graph size is varied."
+ ],
+ "data_prep": [
+  "- **Common steps.** Account or transaction identifiers are mapped to dense integers in order of first appearance; self-transfers are dropped; the stream is sorted by time step (stable). Parallel edges are kept and add their weights.",
+  "- **PaySim.** The CSV is read in chunks. Edge weight for DW is log(1 + amount); rows with a non-positive amount are dropped. The edge label is `isFraud`; an account is labelled fraud if it takes part in a fraudulent transaction. For the supervised task the rows of type TRANSFER and CASH_OUT are classified, with a split by time (first 55 % of the hours for training, the next 15 % for validation, the rest for testing).",
+  "- **Elliptic.** The class column is mapped to illicit = 1, licit = 0, unknown = −1 (unknown vertices stay in the graph but are not scored). An edge gets the later time step of its two ends. Edge weights are 1, because amounts are not published. Supervised split: time steps 1 to 29 for training, 30 to 34 for validation, 35 to 49 for testing.",
+  "- **UPI-like.** Nothing to clean. The DW weight is log(1 + amount). Graphs of different sizes and seeds are generated on the fly; supervised models are trained on one graph and tested on another.",
+  "- **Streaming.** For the Spark job the stream is written as 50 Parquet files in time order; each file is one micro-batch."
+ ],
+ "setup_intro": [
+  "The whole study runs from two scripts of the repository (`experiments/run_all.py`, `experiments/train_models.py`) on Kaggle; the unit tests and a small profile also run on a laptop. Table 4 gives the environment and the parameters."
+ ],
+ "setup_metrics": [
+  "**Metrics.** *Error against exact peeling*: the ratio g(DSpade) / g(exact peeling) after each micro-batch, its worst value, and the certified ratio g(DSpade) / Ū that the system reports itself. *Update latency*: wall-clock time of one micro-batch for static re-peeling, incremental peeling on one machine and DSpade. *Scalability*: latency against graph size, number of partitions and Spark cores. *Detection F1*: precision, recall and F1 of the accounts in the reported communities against the labelled fraud accounts. *Communication*: records exchanged per batch.",
+  "**How DSpade's time is reported.** On one core the partitions are processed one after another ('in turn'), which is measured directly. With one core per partition the batch takes the routing time, plus the slowest partition of each round, plus the coordinator ('in parallel'); this is computed from the measured per-partition times. The Spark numbers are real end-to-end times in local mode and include Spark's task overhead."
+ ],
+ "fig_reproduce": "Speed-up of incremental peeling over one static re-peeling, by batch size (log scales). Above the grey line the incremental update is faster.",
+ "fig_accuracy_budget": "Error against exact peeling as the budget B grows (k = 4). Solid lines: mean over the micro-batches; dotted lines: worst batch. Blue: affinity placement; orange: hash placement.",
+ "fig_accuracy_k": "Error against exact peeling by number of partitions, with the boundary round and with the partitions' local sets only (B = 512).",
+ "fig_certificate": "The certificate by budget (k = 4): measured ratio to exact peeling, the certified ratio reported online, and the share of batches certified as covered.",
+ "fig_communication": "Records per micro-batch over the stream (k = 4, B = 512, log scale): the exchange between partitions and coordinator stays far below the number of edges stored.",
+ "fig_latency": "Update latency per micro-batch (log scale), k = 4, B = 512.",
+ "fig_scalability": "Left: time per batch of 10,000 edges against graph size. Middle: local update work by number of partitions on the largest graph. Right: Spark backend by number of cores.",
+ "fig_detection": "Detection F1 of the reported communities: exact peeling against DSpade with three budgets, by weighting scheme.",
+ "fig_training": "F1 of the supervised detectors without and with peeling features (mean over seeds, bars: standard deviation).",
+ "res_reproduce": [
+  "Objective 1 asks for a reproduction of Spade on samples. Table 5 compares, for every dataset and weighting scheme, one static peeling of the whole graph with the incremental repair of the peeling order. Both always describe the same densest subgraph: the largest relative difference in density over all runs is 3e-08, which comes from ties that two valid orders break differently.",
+  "For single-edge updates the incremental peeling is 66 to 6,715 times faster than peeling again. The advantage shrinks as the batch grows, as reported in the Spade paper: 37 to 112 times at 100 edges per batch and 2.3 to 51.3 times at 10,000. Even batches of 10,000 edges are cheaper to apply incrementally than to peel again.",
+  "One insertion costs 138 to 1,196 µs on the UPI-like and Elliptic graphs, but 84 to 150 ms on the full PaySim graph. PaySim has fewer transactions than accounts (0.70 per account), so millions of accounts have one or two transactions and equal or almost equal peeling weights. An account that receives one more edge has to be moved past most of them: one insertion scans 54 to 100 % of the peeling order, against 1 to 4 % on the UPI-like graph. With batches of 1,000 edges the cost per edge on PaySim falls to 89 to 308 µs; micro-batches are the sensible mode of operation there."
+ ],
+ "res_accuracy": [
+  "The scope rule of the brief is to evaluate the incremental scores against exact peeling. After every micro-batch the whole graph was therefore peeled exactly on one machine and compared with DSpade's answer (2,214 comparisons in total). Table 6 gives the ratio g(DSpade) / g(exact peeling) for four partitions and growing budgets B.",
+  "Averaged over the batches, the answer is as dense as exact peeling (mean ratio of at least 0.99) from B = 256 on all three datasets (the UPI-like graph: from B = 256, PaySim: from B = 16, Elliptic: from B = 256). The worst single batch needs a larger budget: at B = 512 its ratio is 0.836 on the UPI-like graph, 1.000 on PaySim, 1.000 on Elliptic, and it comes within 1 % of exact peeling from B = 4,096 on all three datasets (the UPI-like graph: from B = 4,096, PaySim: from B = 16, Elliptic: from B = 256). With B = 4,096 and four partitions the candidate set holds at most 16,384 vertices.",
+  "With a very small budget the candidates no longer contain the dense region and the ratio falls (B = 16: mean 0.428 on Elliptic). Ratios slightly above 1 are not an error: greedy peeling is itself an approximation, and the coordinator, which peels the small candidate graph on its own, sometimes finds a denser set than exact peeling of the whole graph.",
+  "The price of a larger budget is communication, which grows with B and not with the graph: on the UPI-like graph 42,630 records are exchanged per batch at B = 512 and 291,416 at B = 4,096."
+ ],
+ "res_accuracy2": [
+  "Table 7 varies the number of partitions at B = 512. With the boundary round the mean ratio stays between 1.000 and 1.019 for 2 to 16 partitions (worst single batch: 0.817), although up to 82 % of the edges are cut. Without the boundary round, when each partition only reports its best local set, the ratio drops (the UPI-like graph: 0.39 to 0.52; Elliptic: 0.23 to 0.50). This is the behaviour Theorem 3 predicts: without communication the loss is governed by the cut weight. PaySim is the exception: almost all of its accounts transact once or twice, the affinity placement puts each next to its partner, 0.1 % of the edges are cut at most, and the local sets alone are already as good as exact peeling.",
+  "Table 8 compares the affinity placement with hash placement. With hash placement the UPI-like graph and Elliptic still reach the quality of exact peeling at B = 2,048 (mean ratio 1.000 to 1.007), because the boundary round repairs what the cut destroys. On PaySim it does not: hash placement cuts 75 % of the edges and the mean ratio is only 0.507 at B = 2,048, against 1.001 with affinity placement. PaySim has no compact dense core: the densest set that exact peeling finds holds on average 93 % of all accounts (4,395,376, against 180 on the UPI-like graph and 81 on Elliptic). A set of this size cannot be among k × B candidates, so the answer has to come from a partition's own local set, and that is only as dense as the whole graph when the partition keeps its edges. This is the case in which partition-aware placement is necessary and not only helpful."
+ ],
+ "res_bound": [
+  "Objective 3 is the error bound. Besides the proofs, every inequality was checked on every measured batch (Table 9): no violation occurred in 2,214 comparisons with exact peeling. The same inequalities are tested on random graphs against the true optimum in the test suite.",
+  "The certificate is what an operator sees online, without any exact computation. At k = 4 and B = 512 the certified ratio g(DSpade) / Ū is on average 0.514 on the UPI-like graph, 0.595 on PaySim, 0.733 on Elliptic. It is a lower bound on the ratio to the *optimum*, not to exact peeling. Peeling itself guarantees only one half of the optimum, so certified values between 0.5 and 1 are what the certificate of a good answer looks like (Figure 5). The flag *covered*, which gives the full guarantee of exact peeling, becomes more frequent with the budget: at B = 512 it holds in 20 % of the batches on the UPI-like graph, 0 % of the batches on PaySim, 100 % of the batches on Elliptic and at B = 4,096 in 80 % on the UPI-like graph, 0 % on PaySim, 100 % on Elliptic. On PaySim the test never fires even though the answer is as dense as exact peeling. A batch is covered only if every vertex whose peeling weight reaches the density of the answer is a candidate. Without a compact dense core these are millions of accounts (Section 5.2), so the threshold θ stays above the density of the answer (on average 0.56 against 0.33). There the certified ratio is the guarantee that remains.",
+  "Figure 6 shows the measured communication per batch next to the number of edges stored. The routed records are the batch itself; the exchange between partitions and coordinator is limited by the candidates (Theorem 7) and falls further and further behind the stored graph as the graph grows."
+ ],
+ "res_latency": [
+  "Table 10 gives the time for one micro-batch. For batches of 1,000 edges: the UPI-like graph: static re-peeling 538 ms, incremental on one machine 46.8 ms, DSpade 53.9 ms in turn and 26.4 ms in parallel; PaySim: static re-peeling 3,957 ms, incremental on one machine 181 ms, DSpade 307 ms in turn and 61.6 ms in parallel; Elliptic: static re-peeling 84.2 ms, incremental on one machine 3.91 ms, DSpade 13.8 ms in turn and 6.65 ms in parallel.",
+  "Against re-peeling, which is what a system without incremental maintenance has to do, DSpade with one core per partition is 9.5 to 65.1 times faster over all datasets and batch sizes. Against Spade's incremental peeling on one machine, DSpade with one core per partition is faster in 8 of the 11 settings: the UPI-like graph (batches of 1,000 edges or more), PaySim (all batch sizes) and Elliptic (batches of 10,000 edges or more). The partitions share the repair work, and each works on a shorter order. On a single core ('in turn') DSpade is faster than the single-machine version in 2 of the 11 settings; what it buys there is that no process has to hold the whole graph.",
+  "On Spark in local mode a micro-batch takes 0.37 to 2.15 s. Most of this is fixed overhead of launching tasks and Python workers twice per batch, on a single host where Spark cannot gain anything from distribution. The Spark numbers therefore show that the job works end to end, not how fast a cluster would be."
+ ],
+ "res_scalability": [
+  "Table 11 grows the UPI-like graph from 1,005,286 to 10,051,828 edges and applies batches of 10,000 edges. While the graph grows 10 times, static re-peeling goes from 323 ms to 5,576 ms (17.3 times), the incremental peeling on one machine from 280 ms to 905 ms, and DSpade with four partitions from 39.5 ms to 103 ms in parallel (2.6 times; 78.4 ms to 245 ms in turn). The cost of a batch follows the part of the order it touches and grows much more slowly than the graph.",
+  "Partitioning also divides the repair work. On the largest graph the local updates of all partitions together take 855 ms with one partition and 107 ms with 8, and the slowest single partition, which decides the wall-clock time on a cluster, takes 26.6 ms. A vertex whose weight grows is only moved inside the order of its own partition, which is several times shorter. On one host the total time ('in turn') is lowest at k = 4; with more partitions the boundary round has more candidates to peel."
+ ],
+ "res_scalability2": [
+  "On the Spark backend (Table 12) the batch time goes from 0.981 s with one core to 0.480 s with 4 cores (speed-up 2.04); the local updates of round 1 alone go from 0.574 s to 0.262 s. The session has 4 cores, so the scaling stops there.",
+  "Table 13 puts this next to the Spark-native alternative, the static algorithm of Bahmani et al. on GraphFrames. On a graph of 1,005,295 edges one computation takes 14 s and reaches 0.81 to 0.91 of the density of exact peeling, while exact peeling on one machine takes 0.30 s and DSpade loads the whole graph as one batch in 0.56 s. Every round of the GraphFrames algorithm is a Spark job with joins and shuffles; recomputing in this way after every micro-batch is not an option, which is the reason to maintain the peeling order instead."
+ ],
+ "res_detection": [
+  "Detection F1 is measured on the accounts of the reported communities (Table 14). On the UPI-like graph, where fraud rings are dense by construction, exact peeling reaches F1 0.857 (scheme FD, precision 0.788, recall 0.940). DSpade with the same scheme reaches 0.000 at B = 512, 0.287 at B = 2,048, 0.894 at B = 8,192. Finding the one densest subgraph needs few candidates (Section 5.2), but reporting *all* rings needs every ring inside the candidate set, and the rings are not the densest regions of the graph. At B = 8,192 the candidates are at most 32,768 of the 200,338 accounts, and the detection quality of exact peeling is reached (scheme DG: 0.832 against 0.817). With DW weights neither method finds the rings (exact peeling: F1 0.000, DSpade at most 0.161): groups around merchants with large amounts are denser than the rings, which is what the FD weighting is designed to discount.",
+  "On PaySim and Elliptic the F1 of both methods is close to zero (at most 0.006). This is not an error of the distributed method, which returns what exact peeling returns, but a property of the data: PaySim's frauds are single transfers followed by a cash-out, and Elliptic's illicit transactions sit in sparse, chain-like flows. Neither forms a dense subgraph, so density alone cannot find them. Section 5.8 therefore uses the peeling state as input of a supervised model."
+ ],
+ "res_streaming": [
+  "The complete job (Structured Streaming file source, `foreachBatch`, DSpade on the Spark backend, alert sink MongoAlertSink) processed the UPI-like graph: 51 micro-batches of about 39,418 edges, 1.064 s per batch on average (95th percentile 1.309 s), 1,275 alerts; PaySim: 51 micro-batches of about 124,756 edges, 2.560 s per batch on average (95th percentile 3.824 s), 945 alerts; Elliptic: 51 micro-batches of about 4,595 edges, 0.673 s per batch on average (95th percentile 1.217 s), 1,275 alerts (Table 15). Writing the alerts takes 10 to 14 ms per batch. After the run the MongoDB server (version 7.0.14) holds 3,495 alert documents; because the documents are upserted under the key stream, batch and rank, replaying a micro-batch does not add any."
+ ],
+ "res_training": [
+  "The models were trained on a Kaggle GPU (Tesla T4). Table 16 gives the test scores of the fraud class, averaged over the seeds.",
+  "**UPI-like (train on one graph, test on another).** With degree features only, XGBoost reaches F1 0.973 ± 0.003; the peeling features change F1 only within the spread of the seeds (0.973 ± 0.003 against 0.981 ± 0.010), and on their own they reach 0.974 ± 0.006, as much as the degree features.",
+  "**Elliptic (temporal split).** Every difference between a model without and with peeling features stays within the spread of the seeds: XGBoost on the 93 local features 0.760 ± 0.015 without and 0.773 ± 0.018 with; XGBoost on all 165 features 0.741 ± 0.020 without and 0.727 ± 0.008 with; GraphSAGE 0.555 ± 0.041 without and 0.563 ± 0.026 with; the MLP 0.524 ± 0.018 without and 0.522 ± 0.019 with. On their own the peeling features reach only 0.148 ± 0.011, in line with Section 5.6. The boosted trees are clearly ahead of the neural models on this dataset, as in the original Elliptic study.",
+  "**PaySim (temporal split, TRANSFER and CASH_OUT rows).** With the transaction fields only, the peeling features of the two accounts raise F1 from 0.455 to 0.524 (PR-AUC from 0.462 to 0.575). With the balance columns, which almost reveal the label in this simulator, they lower F1 from 0.947 to 0.934."
+ ],
+ "res_training2": [
+  "Taken together, the gain from peeling features is clear in one case only: PaySim without the balance columns, where little else is known about an account. On the UPI-like graph they are as informative as the degree features but add nothing measurable on top of them, and on Elliptic all differences stay within the spread of the seeds. Where rich features exist (PaySim balances) they do not help. The peeling state is a by-product of maintaining the order, so a detector can read it in real time without extra graph computation, but it is a supplement to transaction features and not a replacement for them."
+ ],
+ "limitations": [
+  "- **Insertions only.** Like the algorithm it extends, DSpade handles new transactions. Deleting or expiring edges (a sliding window) needs a decremental repair of the peeling order, which is not implemented.",
+  "- **The one-half guarantee is certified per batch, not always.** It holds whenever the batch is *covered*. Otherwise the answer is still certified against the upper bound Ū, but that ratio can be loose (PaySim: no batch covered).",
+  "- **The budget B has to be chosen,** and with hash placement on a graph without a compact dense core no practical B is enough (PaySim, Table 8). Reporting many communities needs a much larger budget than finding the densest one (Section 5.6). The affinity placement is greedy and never moves an account later, so a bad early decision stays.",
+  "- **Driver and coordinator are single processes.** The router keeps the partition of every account in memory, and the coordinator peels up to k × B candidates. Both are small compared with the graph, but they are not distributed.",
+  "- **One host, no cluster.** All measurements come from Kaggle sessions with 4 cores each and Spark in local mode. The 'in parallel' times are computed from measured per-partition times, there is no network, and partition state is kept in memory-mapped files on the local disk. On a real cluster the state needs storage that every executor can reach, and recovery of that state after a lost executor is not implemented beyond replay-safe batches.",
+  "- **Single-edge updates can be slow on flat graphs.** On PaySim one insertion scans more than half of the peeling order, because millions of accounts have equal or almost equal peeling weights (Section 5.1). Micro-batches spread this cost over many edges, they do not remove it.",
+  "- **Density is a weak fraud signal on two of the three datasets.** On PaySim and Elliptic neither exact peeling nor DSpade detects the labelled fraud. The UPI-like graphs are synthetic and contain rings by construction; they are not real UPI data.",
+  "- **Baselines and models are modest.** The GraphFrames baseline was run on graphs of up to about a million edges, the FD weights are fixed when an edge arrives, and the neural models are small and not tuned."
+ ],
+ "conclusion": [
+  "The project reproduced Spade's incremental peeling on one machine (66 to 6,715 times faster than re-peeling for single-edge updates, same densities) and extended it to DSpade, a partition-aware version for Spark in which each partition maintains its own peeling order and talks to a coordinator in two rounds of bounded size.",
+  "The approximation bound was proved and is reported online as a certificate. In 2,214 comparisons with exact peeling on PaySim, Elliptic and UPI-like graphs no proved inequality was violated. With four partitions the mean density ratio to exact peeling is at least 0.99 from B = 256, and from B = 4,096 the answer is within 1 % of exact peeling in every batch. The boundary round is what makes this possible: with local sets only, the ratio falls as Theorem 3 predicts.",
+  "A micro-batch is 9.5 to 65.1 times cheaper than re-peeling with one core per partition, the cost per batch grows much more slowly than the graph up to 10,051,828 edges, and the complete Structured Streaming job writes its alerts to MongoDB without duplicates. On the UPI-like graph its communities detect the planted rings as well as exact peeling once the budget is large enough (F1 0.894 against 0.857). Where fraud is not dense (PaySim, Elliptic), peeling alone does not detect it, and the peeling state helps a supervised model only when few other features are available. The natural next steps are deletions, a run on a real cluster, and moving accounts between partitions when the placement turns out badly."
+ ],
+ "repo_table": [
+  [
+   "Repository",
+   "[https://github.com/Loki-616MU/BD32-DSpade](https://github.com/Loki-616MU/BD32-DSpade)"
+  ],
+  [
+   "Committed version",
+   "c77870a"
+  ],
+  [
+   "Branch",
+   "main"
+  ],
+  [
+   "Licence",
+   "MIT"
+  ]
+ ],
+ "repo": [
+  "The repository contains the library (`dspade/`), the proofs (`docs/BOUND.md`), the tests (`tests/`), the experiment and training scripts (`experiments/`), the Kaggle kernel builder (`kaggle/build.py`), the result tables and figures of this report (`experiments/results/`, `docs/figures/`) and the script that builds this document (`report/`). The README explains how to install it and how to repeat every number."
+ ],
+ "references": [
+  "J. Jiang, Y. Li, B. He, B. Hooi, J. Chen, J. K. Z. Kang. Spade: A real-time fraud detection framework on evolving graphs. PVLDB 16(3):461-469, 2023.",
+  "J. Jiang, Z. Zhang, B. Luo, B. He, M. Chen, W. Wang, J. Chen. Spade: A real-time fraud detection framework (demonstration). PVLDB 17(12):4253-4256, 2024. https://vldb.org/pvldb/vol17/p4253-jiang.pdf",
+  "M. Charikar. Greedy approximation algorithms for finding dense components in a graph. APPROX, 2000.",
+  "B. Hooi, H. A. Song, A. Beutel, N. Shah, K. Shin, C. Faloutsos. FRAUDAR: Bounding graph fraud in the face of camouflage. KDD, 2016.",
+  "B. Bahmani, R. Kumar, S. Vassilvitskii. Densest subgraph in streaming and MapReduce. PVLDB 5(5):454-465, 2012.",
+  "E. A. Lopez-Rojas, A. Elmir, S. Axelsson. PaySim: A financial mobile money simulator for fraud detection. EMSS, 2016.",
+  "M. Weber et al. Anti-money laundering in Bitcoin: experimenting with graph convolutional networks for financial forensics. KDD Workshop on Anomaly Detection in Finance, 2019. arXiv:1908.02591.",
+  "A. Dave, A. Jindal, L. E. Li, R. Xin, J. Gonzalez, M. Zaharia. GraphFrames: an integrated API for mixing graph and relational queries. GRADES, 2016.",
+  "M. Armbrust et al. Structured Streaming: a declarative API for real-time applications in Apache Spark. SIGMOD, 2018.",
+  "W. Hamilton, R. Ying, J. Leskovec. Inductive representation learning on large graphs. NeurIPS, 2017.",
+  "T. Chen, C. Guestrin. XGBoost: a scalable tree boosting system. KDD, 2016."
+ ]
+}
