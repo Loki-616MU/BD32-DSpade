@@ -30,7 +30,7 @@ dspade/
 docs/         DESIGN.md, BOUND.md (objective 3: theorems and proofs), FACTS.md
 experiments/  runnable scripts, results (csv/json), figures
 kaggle/       kernels run on Kaggle (Spark scalability on CPU, GPU-trained detectors)
-report/       script that builds the Word report from results
+report/       scripts that build the Word report from the result tables
 tests/
 ```
 
@@ -114,18 +114,29 @@ def make_upi(n_users=..., n_merchants=..., n_tx=..., n_rings=..., ring_size=...,
 
 Vertex partitioning into `k` parts. Each partition `p` keeps one `IncPeeler` over its own vertices with
 its internal edges; every cut edge `(u, v)` adds its weight to the *vertex weight* of `u` in `u`'s partition
-and of `v` in `v`'s partition ("ghost weight"), and is remembered in a cut-edge list on both sides.
+and of `v` in `v`'s partition ("ghost weight"). Independently of that, every edge (internal or cut) is filed
+once in a *report list*, at the endpoint that had the lower degree when the edge arrived; the lists are only
+read in the boundary round.
 
-Per micro-batch:
-1. **Route** (driver): assign new vertices to partitions (hash, or affinity/LDG to keep heavy edges
-   inside one partition); split the batch into internal edges and cut edges.
-2. **Local update** (one task per touched partition, no communication): `IncPeeler.apply(...)`.
-   The task returns a summary of bounded size: the last `B` vertices of its peeling sequence
-   (candidates), its best true-density suffix, and the certificate `UB_p = max_i delta_i`.
-3. **Boundary round** (bounded communication): the driver broadcasts the candidate set `C`
-   (at most `k*B` ids); each partition returns only the edges with both endpoints in `C`.
-4. **Coordinate** (driver): exact peeling of the candidate graph `H = G[C]`; the answer is the densest of
-   the local sets and the coordinator's set; the certified ratio is `g(answer) / max_p UB_p`.
-   Dense communities above the alert threshold are written to MongoDB.
+Per micro-batch (`DSpade.process_batch`):
+1. **Route** (driver, `Router`): assign new vertices to partitions (`hash`, or `affinity`: join the partition
+   of the first neighbour under a capacity limit); split the batch into internal, cut, self-loop and report
+   records, one `Payload` per partition.
+2. **Local update, round 1** (`PartitionWorker.update` + `summary`, one task per touched partition, no
+   communication): `IncPeeler.apply(...)`. The task returns a summary of bounded size: the last `B` vertices
+   of its peeling sequence with their true vertex weights (candidates), `theta` (largest removal weight of a
+   non-candidate), `U` (largest removal weight), its best true-density suffix `L`, and `chi_bar`.
+3. **Boundary round, round 2** (`PartitionWorker.candidate_edges`): the driver broadcasts the candidate set
+   `C` (at most `k*B` ids); each partition walks the report lists of its own candidates and returns the
+   edges whose other endpoint is in `C`, summed per pair.
+4. **Coordinate** (driver, `peel_candidates`): exact peeling of the candidate graph `H = G[C]`. The answer is
+   the densest of the coordinator's set and the best local set (whose density is recomputed from its own
+   edges, `PartitionWorker.suffix`). The certificate is `ub = min(U, max(theta, U_H))`, the certified ratio is
+   `density / ub`, and `covered = theta < density`. Dense communities (connected components of the peeled
+   sets, at most `top_m`, size capped by `max_size`) are returned for alerting.
+
+Backends: `InProcessBackend` (partitions in one process, in memory or on disk) and
+`dspade.spark.SparkBackend` (one Spark task per partition; the state of a partition is a directory of
+memory-mapped arrays that the task attaches to).
 
 Guarantees are proved in `docs/BOUND.md`.
