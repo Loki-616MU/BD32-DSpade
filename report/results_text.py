@@ -55,7 +55,7 @@ def setup_table(S):
     train_hw = f"Kaggle GPU session, {gpu}" if gpu else f"Kaggle CPU session ({tenv.get('cpus', '?')} cores); no GPU session became free"
     gnn = f"hidden size {tenv.get('gnn_hidden', 256)}, {tenv.get('gnn_epochs', 300)} epochs, {tenv.get('gnn_seeds', 5)} seeds"
     rows = [
-        ["Study platform", (f"{len(S['parts'])} Kaggle CPU sessions run side by side, each" if S.get("parts") else "Kaggle CPU session:")
+        ["Study platform", (f"{len({p['folder'][0] for p in S['parts']})} Kaggle CPU sessions run side by side, each" if S.get("parts") else "Kaggle CPU session:")
                            + f" {env.get('cpus', '?')} cores, {env.get('platform', '')}"],
         ["Software", f"Python {env.get('python', '?')}, Spark (PySpark) {env.get('pyspark', '?')} in local mode, GraphFrames 0.12.3, "
                      f"NumPy {env.get('numpy', '?')}, Numba {env.get('numba', '?')}, MongoDB {mongo.get('server', '7.0')}"],
@@ -67,8 +67,8 @@ def setup_table(S):
         ["Latency", "k = 4, B = 512; batches of 100, 1,000, 10,000 and 100,000 edges after loading half of the stream; 30 batches each"],
         ["Scalability", "UPI-like graphs of 1, 2, 5 and 10 million transactions; k = 1, 2, 4, 8; Spark with 1, 2 and 4 cores; "
                         "GraphFrames baseline (Bahmani et al., ε = 0.5 and 0.1)"],
-        ["Detection", "Up to 25 communities of at most 200 accounts per method; best number of communities per row"],
-        ["Streaming job", "50 Parquet files per dataset, one file per trigger, checkpointed; k = 4, B = 2,048; alerts into MongoDB"],
+        ["Detection", "Up to 25 communities of at most 200 accounts per method; k = 4, B = 512, 2,048 and 8,192; best number of communities per row"],
+        ["Streaming job", "50 Parquet files per dataset, one file per trigger, checkpointed; k = 4, B = 4,096; alerts into MongoDB"],
         ["Supervised models", f"XGBoost (up to 800 trees, depth 6, early stopping, 5 seeds; 3 on PaySim) and MLP / two-layer GraphSAGE ({gnn}); "
                               "decision threshold chosen on the validation split"],
         ["Tests", "61 tests (pytest) passed on a Kaggle session of the same kind before the study"],
@@ -78,13 +78,13 @@ def setup_table(S):
 
 CAPTIONS = {
     "fig_reproduce": "Speed-up of incremental peeling over one static re-peeling, by batch size (log scales). Above the grey line the incremental update is faster.",
-    "fig_accuracy_budget": "Error against exact peeling as the budget B grows (k = 4). Lines: mean over the micro-batches; band: worst and best batch.",
+    "fig_accuracy_budget": "Error against exact peeling as the budget B grows (k = 4). Solid lines: mean over the micro-batches; dotted lines: worst batch. Blue: affinity placement; orange: hash placement.",
     "fig_accuracy_k": "Error against exact peeling by number of partitions, with the boundary round and with the partitions' local sets only (B = 512).",
-    "fig_certificate": "The certificate over one stream: density of DSpade's answer, density of exact peeling and the upper bound Ū reported online.",
-    "fig_communication": "Records exchanged per micro-batch, by step, against the bound of Theorem 7.",
+    "fig_certificate": "The certificate by budget (k = 4): measured ratio to exact peeling, the certified ratio reported online, and the share of batches certified as covered.",
+    "fig_communication": "Records per micro-batch over the stream (k = 4, B = 512, log scale): the exchange between partitions and coordinator stays far below the number of edges stored.",
     "fig_latency": "Update latency per micro-batch (log scale), k = 4, B = 512.",
-    "fig_scalability": "Time per batch of 10,000 edges against graph size, and the share of the work done inside the partitions.",
-    "fig_detection": "Detection F1 of the reported communities: exact peeling against DSpade, by weighting scheme.",
+    "fig_scalability": "Left: time per batch of 10,000 edges against graph size. Middle: local update work by number of partitions on the largest graph. Right: Spark backend by number of cores.",
+    "fig_detection": "Detection F1 of the reported communities: exact peeling against DSpade with three budgets, by weighting scheme.",
     "fig_training": "F1 of the supervised detectors without and with peeling features (mean over seeds, bars: standard deviation).",
 }
 
@@ -107,16 +107,20 @@ def ms(x) -> str:
     return f"{x:,.0f} ms" if x >= 100 else (f"{x:.1f} ms" if x >= 10 else f"{x:.2f} ms")
 
 
+def sd(x) -> float:
+    parts = str(x).split("±")
+    return num(parts[1]) if len(parts) > 1 else 0.0
+
+
 def change(a, b) -> str:
-    """Words for the step from F1 a (without) to F1 b (with peeling features)."""
-    if a != a or b != b:
+    """Words for the step from F1 a (without) to F1 b (with peeling features); a, b are table cells 'mean ± sd'."""
+    va, vb, spread = num(a), num(b), sd(a) + sd(b)
+    if va != va or vb != vb:
         return "could not be measured"
-    d = b - a
-    if d > 0.005:
-        return f"raise F1 from {a:.3f} to {b:.3f}"
-    if d < -0.005:
-        return f"lower F1 from {a:.3f} to {b:.3f}"
-    return f"leave F1 unchanged ({a:.3f} against {b:.3f})"
+    d = vb - va
+    if abs(d) <= max(spread, 0.005):
+        return f"change F1 only within the spread of the seeds ({a} against {b})"
+    return f"{'raise' if d > 0 else 'lower'} F1 from {va:.3f} to {vb:.3f}"
 
 
 def RESULTS(S):
@@ -163,6 +167,9 @@ def RESULTS(S):
         return good
     b_ok = {d: ok_from(d, "Density ratio, worst batch", 0.99) for d in DS}
     b_all = max([b for b in b_ok.values() if b] or [0])
+    b_mean = {d: ok_from(d, "Density ratio, mean", 0.99) for d in DS}
+    bm_all = max([b for b in b_mean.values() if b] or [0])
+    w512 = {d: T.val("accuracy_budget", "Density ratio, worst batch", Dataset=d, **{"Budget B": "512"}) for d in DS}
     never = [d for d in DS if not b_ok[d]]
     low = min(((T.val("accuracy_budget", "Density ratio, mean", Dataset=d, **{"Budget B": "16"}), d) for d in DS), default=(float("nan"), ""))
     rec = {b: T.cell("accuracy_budget", "Records exchanged per batch", Dataset=UPI, **{"Budget B": b}) for b in ("512", "4,096")}
@@ -170,12 +177,18 @@ def RESULTS(S):
         f"The scope rule of the brief is to evaluate the incremental scores against exact peeling. After every micro-batch the whole "
         f"graph was therefore peeled exactly on one machine and compared with DSpade's answer ({n_ref} comparisons in total). Table 6 "
         f"gives the ratio g(DSpade) / g(exact peeling) for four partitions and growing budgets B.",
-        (f"From B = {b_all:,} upward the answer is within 1 % of exact peeling in every batch on "
-         f"{'all three datasets' if not never else join([d for d in DS if b_ok[d]])}"
-         + (f" ({', '.join(f'{NAME[d]}: from B = {b_ok[d]:,}' for d in DS if b_ok[d])})" if len(set(b_ok.values())) > 1 else "")
-         + f". With a very small budget the candidates no longer contain the dense region and the ratio falls (B = 16: mean {f3(low[0])} "
-         f"on {NAME.get(low[1], low[1])}). Ratios slightly above 1 are not an error: greedy peeling is itself an approximation, and the coordinator, which "
-         f"peels the small candidate graph on its own, sometimes finds a denser set than exact peeling of the whole graph."),
+        (f"Averaged over the batches, the answer is as dense as exact peeling (mean ratio of at least 0.99) from B = {bm_all:,} on "
+         f"{'all three datasets' if all(b_mean.values()) else join([d for d in DS if b_mean[d]])} "
+         f"({', '.join(f'{NAME[d]}: from B = {b_mean[d]:,}' for d in DS if b_mean[d])}). The worst single batch needs a larger budget: at "
+         f"B = 512 its ratio is " + ", ".join(f"{f3(w512[d])} on {NAME[d]}" for d in DS) + f", and it comes within 1 % of exact peeling "
+         + (f"from B = {b_all:,} on {'all three datasets' if not never else join([d for d in DS if b_ok[d]])}"
+            + (f" ({', '.join(f'{NAME[d]}: from B = {b_ok[d]:,}' for d in DS if b_ok[d])})" if len(set(b_ok.values())) > 1 else "")
+            if b_all else "at none of the budgets tested")
+         + f". With B = {b_all:,} and four partitions the candidate set holds at most {4 * b_all:,} vertices."),
+        f"With a very small budget the candidates no longer contain the dense region and the ratio falls (B = 16: mean {f3(low[0])} "
+        f"on {NAME.get(low[1], low[1])}). Ratios slightly above 1 are not an error: greedy peeling is itself an approximation, and the "
+        f"coordinator, which peels the small candidate graph on its own, sometimes finds a denser set than exact peeling of the whole "
+        f"graph.",
         f"The price of a larger budget is communication, which grows with B and not with the graph: on the UPI-like graph "
         f"{rec['512']} records are exchanged per batch at B = 512 and {rec['4,096']} at B = 4,096.",
     ]
@@ -225,11 +238,12 @@ def RESULTS(S):
 
     # ---------------------------------------------------------------- 5.3 the bound in practice
     cert = {d: T.val("accuracy_budget", "Certified ratio, mean", Dataset=d, **{"Budget B": "512"}) for d in DS}
-    cov = {d: T.cell("accuracy_budget", "Batches covered", Dataset=d, **{"Budget B": "2,048"}) for d in DS}
+    cov = {d: T.cell("accuracy_budget", "Batches covered", Dataset=d, **{"Budget B": "4,096"}) for d in DS}
+    cov2 = {d: T.cell("accuracy_budget", "Batches covered", Dataset=d, **{"Budget B": "512"}) for d in DS}
     uncovered = [d for d in DS if num(cov[d]) < 50]
-    p_unc = (f" On {join(uncovered)} the test rarely fires even though the answer equals exact peeling: many accounts outside the "
-             f"candidate set have the same peeling weight as accounts inside it, so the threshold θ does not fall below the density of "
-             f"the answer. There the certified ratio is the guarantee that remains." if uncovered else "")
+    p_unc = (f" On {join(uncovered)} the test rarely fires even though the answer is as dense as exact peeling: very many accounts "
+             f"outside the candidate set have the same peeling weight as accounts inside it, so the threshold θ does not fall below "
+             f"the density of the answer. There the certified ratio is the guarantee that remains." if uncovered else "")
     out["res_bound"] = [
         f"Objective 3 is the error bound. Besides the proofs, every inequality was checked on every measured batch (Table 9): "
         f"{'no violation occurred' if viol == 0 else f'{viol:.0f} violations occurred'} in {n_ref} comparisons with exact peeling. The same "
@@ -238,9 +252,11 @@ def RESULTS(S):
         f"g(DSpade) / Ū is on average " + ", ".join(f"{f3(cert[d])} on {NAME[d]}" for d in DS) + ". It is a lower bound on the ratio to the "
         f"*optimum*, not to exact peeling. Peeling itself guarantees only one half of the optimum, so certified values between 0.5 and "
         f"1 are what the certificate of a good answer looks like (Figure 5). The flag *covered*, which gives the full guarantee of "
-        f"exact peeling, holds at B = 2,048 in " + ", ".join(f"{cov[d]} of the batches on {NAME[d]}" for d in DS) + f".{p_unc}",
-        f"Figure 6 shows the measured communication per batch against the bound of Theorem 7; it depends on the batch and on k × B "
-        f"only.",
+        f"exact peeling, becomes more frequent with the budget: at B = 512 it holds in " + ", ".join(f"{cov2[d]} of the batches on {NAME[d]}" for d in DS)
+        + " and at B = 4,096 in " + ", ".join(f"{cov[d]} on {NAME[d]}" for d in DS) + f".{p_unc}",
+        f"Figure 6 shows the measured communication per batch next to the number of edges stored. The routed records are the batch "
+        f"itself; the exchange between partitions and coordinator is limited by the candidates (Theorem 7) and falls further "
+        f"and further behind the stored graph as the graph grows.",
     ]
 
     # ---------------------------------------------------------------- 5.4 latency
@@ -249,21 +265,30 @@ def RESULTS(S):
         return num(L[d][0][col]) if L[d] else float("nan")
     gain = T.col("latency", "Static / DSpade parallel")
     sp = T.col("latency", "DSpade on Spark (local)")
-    big = T.rows("latency", **{"Batch (edges)": "100,000"}) or T.rows("latency", **{"Batch (edges)": "10,000"})
-    big_n = big[0]["Batch (edges)"] if big else "10,000"
-    faster_big = [r["Dataset"] for r in big if num(r["DSpade, partitions in parallel"]) < num(r["Incremental, one machine"])]
-    p_big = (f"For batches of {big_n} edges the picture changes on {join(faster_big)}: the partitions share the repair work and "
-             f"DSpade with one core per partition is faster than the single-machine incremental peeling." if faster_big else
-             f"Even for batches of {big_n} edges the single-machine incremental peeling stays faster on one host; what DSpade buys is "
-             f"that no machine has to hold the whole graph.")
+    lat_rows = T.rows("latency")
+    par_wins = [r for r in lat_rows if num(r["DSpade, partitions in parallel"]) < num(r["Incremental, one machine"])]
+    turn_wins = [r for r in lat_rows if num(r["DSpade, partitions in turn"]) < num(r["Incremental, one machine"])]
+    def from_batch(rows, d):
+        b = [num(r["Batch (edges)"]) for r in rows if r["Dataset"] == d]
+        allb = [num(r["Batch (edges)"]) for r in lat_rows if r["Dataset"] == d]
+        if not b:
+            return None
+        return "all batch sizes" if len(b) == len(allb) else f"batches of {min(b):,.0f} edges or more"
+    wins = [f"{NAME[d]} ({from_batch(par_wins, d)})" for d in DS if from_batch(par_wins, d)]
+    loses = [NAME[d] for d in DS if not from_batch(par_wins, d)]
+    p_big = (f"Against Spade's incremental peeling on one machine, DSpade with one core per partition is faster in {len(par_wins)} of "
+             f"the {len(lat_rows)} settings: " + join(wins) + ". The partitions share the repair work, and each works on a shorter "
+             "order. " + (f"It is slower on {join(loses)}, a small graph on which the fixed cost of the two rounds, which depends on B "
+                          f"and not on the batch, dominates. " if loses else "")
+             + f"On a single core ('in turn') DSpade is faster than the single-machine version in {len(turn_wins)} of the "
+             f"{len(lat_rows)} settings; what it buys there is that no process has to hold the whole graph.")
     out["res_latency"] = [
         "Table 10 gives the time for one micro-batch. For batches of 1,000 edges: " + "; ".join(
             f"{NAME[d]}: static re-peeling {ms(lat(d, 'Static re-peel'))}, incremental on one machine {ms(lat(d, 'Incremental, one machine'))}, "
             f"DSpade {ms(lat(d, 'DSpade, partitions in turn'))} in turn and {ms(lat(d, 'DSpade, partitions in parallel'))} in parallel"
             for d in DS) + ".",
         f"Against re-peeling, which is what a system without incremental maintenance has to do, DSpade with one core per partition is "
-        f"{rng(gain, '{:,.1f}')} times faster over all datasets and batch sizes. Against Spade on one machine it pays for the two "
-        f"rounds: for small batches the boundary round, whose cost depends on B and not on the batch, dominates. {p_big}",
+        f"{rng(gain, '{:,.1f}')} times faster over all datasets and batch sizes. {p_big}",
         f"On Spark in local mode a micro-batch takes {rng([x / 1000 for x in sp], '{:.2f}')} s. Most of this is fixed overhead of "
         f"launching tasks and Python workers twice per batch, on a single host where Spark cannot gain anything from distribution. "
         f"The Spark numbers therefore show that the job works end to end, not how fast a cluster would be.",
@@ -279,16 +304,23 @@ def RESULTS(S):
     lw = {r["k"]: num(r["Local work, all partitions"]) for r in T.rows("scalability", Edges=big_edges)} if big_edges else {}
     slowest = {r["k"]: num(r["Slowest partition"]) for r in T.rows("scalability", Edges=big_edges)} if big_edges else {}
     kmax = max(lw, key=lambda k: int(k)) if lw else "8"
+    bk = sorted({int(min(T.rows("scalability", Edges=e), key=lambda r: num(r["DSpade, in turn"]))["k"])
+                 for e in {r["Edges"] for r in T.rows("scalability")}})
+    best_k = " or ".join(str(k) for k in bk)
     out["res_scalability"] = [
-        (f"Table 11 grows the UPI-like graph from {e_lo} to {e_hi} edges and applies batches of 10,000 edges. Static re-peeling grows "
-         f"with the graph, from {ms(scv(sc[0], 'Static re-peel'))} to {ms(scv(sc[-1], 'Static re-peel'))}. DSpade with four partitions needs "
-         f"{ms(scv(sc[0], 'DSpade, in parallel'))} to {ms(scv(sc[-1], 'DSpade, in parallel'))} in parallel "
-         f"({ms(scv(sc[0], 'DSpade, in turn'))} to {ms(scv(sc[-1], 'DSpade, in turn'))} in turn): the cost of a batch follows the part of the "
-         f"order it touches, not the size of the graph.") if sc else "The scalability runs did not complete.",
+        (f"Table 11 grows the UPI-like graph from {e_lo} to {e_hi} edges and applies batches of 10,000 edges. While the graph grows "
+         f"{num(e_hi) / num(e_lo):.0f} times, static re-peeling goes from {ms(scv(sc[0], 'Static re-peel'))} to "
+         f"{ms(scv(sc[-1], 'Static re-peel'))} ({scv(sc[-1], 'Static re-peel') / scv(sc[0], 'Static re-peel'):.1f} times), the incremental "
+         f"peeling on one machine from {ms(scv(sc[0], 'Incremental, one machine'))} to {ms(scv(sc[-1], 'Incremental, one machine'))}, and "
+         f"DSpade with four partitions from {ms(scv(sc[0], 'DSpade, in parallel'))} to {ms(scv(sc[-1], 'DSpade, in parallel'))} in parallel "
+         f"({scv(sc[-1], 'DSpade, in parallel') / scv(sc[0], 'DSpade, in parallel'):.1f} times; {ms(scv(sc[0], 'DSpade, in turn'))} to "
+         f"{ms(scv(sc[-1], 'DSpade, in turn'))} in turn). The cost of a batch follows the part of the order it touches and grows much "
+         f"more slowly than the graph.") if sc else "The scalability runs did not complete.",
         (f"Partitioning also divides the repair work. On the largest graph the local updates of all partitions together take "
          f"{ms(lw.get('1', float('nan')))} with one partition and {ms(lw.get(kmax, float('nan')))} with {kmax}, and the slowest single "
          f"partition, which decides the wall-clock time on a cluster, takes {ms(slowest.get(kmax, float('nan')))}. A vertex whose weight "
-         f"grows is only moved inside the order of its own partition, which is several times shorter.") if lw else "",
+         f"grows is only moved inside the order of its own partition, which is several times shorter. On one host the total time "
+         f"('in turn') is lowest at k = {best_k}; with more partitions the boundary round has more candidates to peel.") if lw else "",
     ]
     cores = T.rows("cores")
     gfr = T.rows("graphframes")
@@ -319,8 +351,17 @@ def RESULTS(S):
     out["res_detection"] = [
         (f"Detection F1 is measured on the accounts of the reported communities (Table 14). On the UPI-like graph, where fraud rings "
          f"are dense by construction, exact peeling reaches F1 {bu_e['F1']} (scheme {bu_e['Scheme']}, precision {bu_e['Precision']}, recall "
-         f"{bu_e['Recall']}) and DSpade F1 {bu_d['F1']} (scheme {bu_d['Scheme']}, {bu_d['Method'].split(', ')[-1]}). The weighting scheme "
-         f"matters more than the distribution: the schemes are compared in Figure 9.") if bu_e and bu_d else "",
+         f"{bu_e['Recall']}). DSpade with the same scheme reaches " + ", ".join(
+             f"{T.cell('detection', 'F1', Dataset=UPI, Scheme=bu_e['Scheme'], Method='DSpade, B = ' + b)} at B = {b}" for b in ("512", "2,048", "8,192"))
+         + f". Finding the one densest subgraph needs few candidates (Section 5.2), but reporting *all* rings needs every ring inside the "
+         f"candidate set, and the rings are not the densest regions of the graph. At B = 8,192 the candidates are at most 32,768 of the "
+         f"{T.cell('datasets', 'Nodes', Dataset=UPI)} accounts, and the detection quality of exact peeling is reached"
+         + (f" (scheme DG: {T.cell('detection', 'F1', Dataset=UPI, Scheme='DG', Method='DSpade, B = 8,192')} against "
+            f"{T.cell('detection', 'F1', Dataset=UPI, Scheme='DG', Method='Exact peeling')})" if bu_e['Scheme'] != 'DG' else "")
+         + (f". With DW weights neither method finds the rings (exact peeling: F1 "
+            f"{T.cell('detection', 'F1', Dataset=UPI, Scheme='DW', Method='Exact peeling')}): groups around merchants with large amounts are "
+            f"denser than the rings, which is what the FD weighting is designed to discount."
+            if T.val('detection', 'F1', Dataset=UPI, Scheme='DW', Method='Exact peeling') < 0.2 else ".")) if bu_e and bu_d else "",
         f"On PaySim and Elliptic the F1 of both methods is close to zero (at most {f3(max(other)) if other else 'n/a'}). This is not an "
         f"error of the distributed method, which returns what exact peeling returns, but a property of the data: PaySim's frauds are "
         f"single transfers followed by a cash-out, and Elliptic's illicit transactions sit in sparse, chain-like flows. Neither forms a "
@@ -346,30 +387,46 @@ def RESULTS(S):
     # ---------------------------------------------------------------- 5.8 supervised detectors
     tenv = S.get("train_env") or {}
     def f1(task, model, feats):
-        return T.val("training", "F1 (mean ± sd)", Task=task, Model=model, Features=feats)
+        return T.cell("training", "F1 (mean ± sd)", Task=task, Model=model, Features=feats)
+
+    def tr(task, model, feats, col):
+        return T.cell("training", col, Task=task, Model=model, Features=feats)
     dev = f"on a Kaggle GPU ({tenv.get('gpu')})" if tenv.get("gpu") else "on a Kaggle CPU session, because no GPU session became free"
     p_tr = [f"The models were trained {dev}. Table 16 gives the test scores of the fraud class, averaged over the seeds."]
     if T.rows("training", Task="UPI-like"):
         p_tr.append(f"**UPI-like (train on one graph, test on another).** With degree features only, XGBoost reaches F1 "
-                    f"{f3(f1('UPI-like', 'xgboost', 'degree'))}; the peeling features {change(f1('UPI-like', 'xgboost', 'degree'), f1('UPI-like', 'xgboost', 'degree+peel'))}, "
-                    f"and on their own they reach {f3(f1('UPI-like', 'xgboost', 'peel_only'))}.")
+                    f"{f1('UPI-like', 'xgboost', 'degree')}; the peeling features {change(f1('UPI-like', 'xgboost', 'degree'), f1('UPI-like', 'xgboost', 'degree+peel'))}, "
+                    f"and on their own they reach {f1('UPI-like', 'xgboost', 'peel_only')}, as much as the degree features.")
     if T.rows("training", Task="Elliptic"):
-        p_tr.append(f"**Elliptic (temporal split).** Added to the {T.cell('training', 'Number of features', Task='Elliptic', Model='xgboost', Features='local')} local features, the peeling features "
-                    f"{change(f1('Elliptic', 'xgboost', 'local'), f1('Elliptic', 'xgboost', 'local+peel'))}; added to all {T.cell('training', 'Number of features', Task='Elliptic', Model='xgboost', Features='all')} features, which already "
-                    f"contain neighbourhood aggregates, they {change(f1('Elliptic', 'xgboost', 'all'), f1('Elliptic', 'xgboost', 'all+peel'))}. For "
-                    f"GraphSAGE they {change(f1('Elliptic', 'graphsage', 'all'), f1('Elliptic', 'graphsage', 'all+peel'))} and for the MLP they "
-                    f"{change(f1('Elliptic', 'mlp', 'all'), f1('Elliptic', 'mlp', 'all+peel'))}. On their own they reach only "
-                    f"{f3(f1('Elliptic', 'xgboost', 'peel_only'))}, in line with Section 5.6. The boosted trees are clearly ahead of the "
-                    f"neural models on this dataset, as in the original Elliptic study.")
+        nl = T.cell('training', 'Number of features', Task='Elliptic', Model='xgboost', Features='local')
+        na = T.cell('training', 'Number of features', Task='Elliptic', Model='xgboost', Features='all')
+        pairs = [(f"XGBoost on the {nl} local features", f1('Elliptic', 'xgboost', 'local'), f1('Elliptic', 'xgboost', 'local+peel')),
+                 (f"XGBoost on all {na} features", f1('Elliptic', 'xgboost', 'all'), f1('Elliptic', 'xgboost', 'all+peel')),
+                 ("GraphSAGE", f1('Elliptic', 'graphsage', 'all'), f1('Elliptic', 'graphsage', 'all+peel')),
+                 ("the MLP", f1('Elliptic', 'mlp', 'all'), f1('Elliptic', 'mlp', 'all+peel'))]
+        noise = [x for x in pairs if abs(num(x[2]) - num(x[1])) <= max(sd(x[1]) + sd(x[2]), 0.005)]
+        clear = [x for x in pairs if x not in noise]
+        txt = "**Elliptic (temporal split).** "
+        if noise:
+            txt += (("Every difference" if not clear else "Most differences") + " between a model without and with peeling features "
+                    "stays within the spread of the seeds: " + "; ".join(f"{n} {a} without and {b} with" for n, a, b in noise) + ". ")
+        for n, a, b in clear:
+            txt += f"For {n} the peeling features {change(a, b)}. "
+        txt += (f"On their own the peeling features reach only {f1('Elliptic', 'xgboost', 'peel_only')}, in line with Section 5.6. The "
+                f"boosted trees are clearly ahead of the neural models on this dataset, as in the original Elliptic study.")
+        p_tr.append(txt)
     if T.rows("training", Task="PaySim"):
         p_tr.append(f"**PaySim (temporal split, TRANSFER and CASH_OUT rows).** With the transaction fields only, the peeling features of the "
-                    f"two accounts {change(f1('PaySim', 'xgboost', 'tx'), f1('PaySim', 'xgboost', 'tx+peel'))}. With the balance columns, which "
+                    f"two accounts {change(f1('PaySim', 'xgboost', 'tx'), f1('PaySim', 'xgboost', 'tx+peel'))} (PR-AUC from "
+                    f"{tr('PaySim', 'xgboost', 'tx', 'PR-AUC')} to {tr('PaySim', 'xgboost', 'tx+peel', 'PR-AUC')}). With the balance columns, which "
                     f"almost reveal the label in this simulator, they {change(f1('PaySim', 'xgboost', 'tx+balance'), f1('PaySim', 'xgboost', 'tx+balance+peel'))}.")
     out["res_training"] = p_tr
     out["res_training2"] = [
-        "Taken together: the peeling state is a useful, cheap feature when little else is known about an account, and it adds little "
-        "or nothing when rich features are available. It is produced by DSpade as a by-product of maintaining the order, so a "
-        "detector can read it in real time without any extra graph computation.",
+        "Taken together, the gain from peeling features is clear in one case only: PaySim without the balance columns, where little "
+        "else is known about an account. On the UPI-like graph they are as informative as the degree features but add nothing "
+        "measurable on top of them, and on Elliptic all differences stay within the spread of the seeds. Where rich features exist "
+        "(PaySim balances) they do not help. The peeling state is a by-product of maintaining the order, so a detector can read it in "
+        "real time without extra graph computation, but it is a supplement to transaction features and not a replacement for them.",
     ]
 
     # ---------------------------------------------------------------- limitations, conclusion, objectives
@@ -380,8 +437,9 @@ def RESULTS(S):
         "answer is still certified against the upper bound Ū, but that ratio can be loose"
         + (f" ({join(uncovered)}: few batches covered)." if uncovered else "."),
         "- **The budget B has to be chosen,** and with hash placement on a graph with very many equally dense small regions no "
-        "practical B is enough" + (f" ({hash_bad[0]}, Table 8)." if hash_bad else ".") + " The affinity placement is greedy and never "
-        "moves an account later, so a bad early decision stays.",
+        "practical B is enough" + (f" ({hash_bad[0]}, Table 8)." if hash_bad else ".") + " Reporting many communities needs a much larger budget than "
+        "finding the densest one (Section 5.6). The affinity placement is greedy and never moves an account later, so a bad early "
+        "decision stays.",
         "- **Driver and coordinator are single processes.** The router keeps the partition of every account in memory, and the "
         "coordinator peels up to k × B candidates. Both are small compared with the graph, but they are not distributed.",
         f"- **One host, no cluster.** All measurements come from Kaggle sessions with {(S.get('env') or {}).get('cpus', 4)} cores "
@@ -401,14 +459,16 @@ def RESULTS(S):
         f"updates, same densities) and extended it to DSpade, a partition-aware version for Spark in which each partition maintains "
         f"its own peeling order and talks to a coordinator in two rounds of bounded size.",
         f"The approximation bound was proved and is reported online as a certificate. In {n_ref} comparisons with exact peeling on "
-        f"PaySim, Elliptic and UPI-like graphs no proved inequality was violated, and with four partitions and B = {b_all:,} or more the "
-        f"density of DSpade's answer was within 1 % of exact peeling in every batch"
+        f"PaySim, Elliptic and UPI-like graphs no proved inequality was violated. With four partitions the mean density ratio to exact "
+        f"peeling is at least 0.99 from B = {bm_all:,}, and from B = {b_all:,} the answer is within 1 % of exact peeling in every batch"
         + (f" on {join([d for d in DS if b_ok[d]])}" if never else "") + ". The boundary round is what makes this possible: with "
         f"local sets only, the ratio falls as Theorem 3 predicts.",
-        f"A micro-batch is {rng(gain, '{:,.1f}')} times cheaper than re-peeling with one core per partition, the cost per batch does "
-        f"not grow with the graph up to {e_hi} edges, and the complete Structured Streaming job writes its alerts to MongoDB without "
-        f"duplicates. Where fraud is not dense (PaySim, Elliptic), peeling alone does not detect it, but the peeling state remains a "
-        f"useful feature for supervised models. The natural next steps are deletions, a run on a real cluster, and moving accounts "
+        f"A micro-batch is {rng(gain, '{:,.1f}')} times cheaper than re-peeling with one core per partition, the cost per batch grows "
+        f"much more slowly than the graph up to {e_hi} edges, and the complete Structured Streaming job writes its alerts to MongoDB without "
+        f"duplicates. On the UPI-like graph its communities detect the planted rings as well as exact peeling once the budget is large "
+        f"enough (F1 {bu_d['F1'] if bu_d else 'n/a'} against {bu_e['F1'] if bu_e else 'n/a'}). Where fraud is not dense (PaySim, "
+        f"Elliptic), peeling alone does not detect it, and the peeling state helps a supervised model only when few other features "
+        f"are available. The natural next steps are deletions, a run on a real cluster, and moving accounts "
         f"between partitions when the placement turns out badly.",
     ]
     out["tables"]["objectives"] = {

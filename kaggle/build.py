@@ -8,7 +8,7 @@
 The project source is packed into each script, so a kernel needs neither a dataset of ours nor
 access to the repository; it attaches the two public datasets (PaySim, Elliptic) only.
 
-shard_* The study split over four CPU sessions that run side by side; experiments/merge_results.py
+shard_* The study split over five CPU sessions that run side by side; experiments/merge_results.py
         joins their outputs.
 study   CPU. The whole evaluation on Spark (experiments/run_all.py, profile "full"), the test
         suite, and a MongoDB server for the alert sink.
@@ -110,9 +110,10 @@ sh("ls -la " + OUT)
 
 SHARDS = {
     "a": [("e1", "upi,paysim,elliptic", "a1"), ("e3", "upi,elliptic", "a2")],
-    "b": [("e2,e2d", "paysim", "b1")],
-    "c": [("e2,e2d", "upi,elliptic", "c1"), ("e3", "paysim", "c2")],
+    "b": [("e2", "paysim", "b1")],
+    "c": [("e2", "upi,elliptic", "c1"), ("e3", "paysim", "c2")],
     "d": [("e4,gf,e5", "upi,paysim,elliptic", "d1")],
+    "e": [("e2d", "upi,paysim,elliptic", "e1")],
 }
 
 TRAIN = '''

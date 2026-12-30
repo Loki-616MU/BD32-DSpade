@@ -235,17 +235,21 @@ def fig_detection(res, out):
     df = pd.read_csv(res / "e2_detection.csv")
     ds = datasets_of(df)
     fig, axes = panels(len(ds), sharey=True)
-    methods = (("exact", GREY, "exact peeling"), ("dspade_B512", ORANGE, "DSpade, B = 512"), ("dspade_B2048", BLUE, "DSpade, B = 2048"))
+    # exact peeling in grey; DSpade's budgets are ordered, so one hue from light to dark
+    methods = (("exact", GREY, "exact peeling"), ("dspade_B512", "#a9cdf5", "DSpade, B = 512"), ("dspade_B2048", BLUE, "DSpade, B = 2,048"),
+               ("dspade_B8192", "#0f4a94", "DSpade, B = 8,192"))
+    methods = tuple(m for m in methods if m[0] in set(df.method))
     for ax, d in zip(axes, ds):
         x = df[df.dataset == d]
         best = x.groupby(["scheme", "method"]).f1.max().unstack()
         schemes = ["DG", "DW", "FD"]
         for j, (m, col, name) in enumerate(methods):
             vals = [best.loc[s, m] if s in best.index and m in best.columns else 0.0 for s in schemes]
-            pos = np.arange(len(schemes)) + (j - 1) * 0.26
-            bars = ax.bar(pos, vals, width=0.24, color=col, label=name)
+            wd = 0.8 / len(methods)
+            pos = np.arange(len(schemes)) + (j - (len(methods) - 1) / 2) * wd
+            bars = ax.bar(pos, vals, width=wd - 0.02, color=col, label=name)
             for b, v in zip(bars, vals):
-                ax.text(b.get_x() + b.get_width() / 2, v + 0.015, f"{v:.2f}", ha="center", va="bottom", fontsize=7.6, color=INK)
+                ax.text(b.get_x() + b.get_width() / 2, v + 0.015, f"{v:.2f}", ha="center", va="bottom", fontsize=6.8, color=INK)
         ax.set_xticks(np.arange(len(schemes)))
         ax.set_xticklabels(schemes)
         ax.set_title(NAMES[d])
@@ -253,7 +257,7 @@ def fig_detection(res, out):
         ax.set_ylim(0, 1.1)
         ax.grid(axis="x", visible=False)
     axes[0].set_ylabel("best F1 over top-m communities")
-    finish(fig, out / "detection_f1.png", axes[0], ncol=3)
+    finish(fig, out / "detection_f1.png", axes[0], ncol=4)
 
 
 def fig_training(train, out):

@@ -47,6 +47,19 @@ def log(*a):
     print(time.strftime("%H:%M:%S"), *a, flush=True)
 
 
+def warm_jit():
+    """Compile the numba kernels on a tiny graph, so that no timed call includes compilation."""
+    rng = np.random.default_rng(0)
+    s, d = rng.integers(0, 50, 400), rng.integers(0, 50, 400)
+    keep = s != d
+    s, d, w = s[keep], d[keep], rng.random(int(keep.sum())) + 0.1
+    static_peel_fast(50, s, d, w)
+    h = len(s) // 2
+    eng = DSpade(k=2, budget=16, top_m=2, max_size=20)
+    eng.process_batch(s[:h], d[:h], w[:h])
+    eng.process_batch(s[h:], d[h:], w[h:])
+
+
 def load(name, args, prof):
     if name == "upi":
         st = make_upi(n_users=prof["upi_users"], n_merchants=prof["upi_merch"], n_tx=prof["upi_tx"],
@@ -156,7 +169,7 @@ def e2_detection(ds, prof):
         s, d, ww = aggregate_pairs(src, dst, w)
         ex = peel_candidates(np.arange(n), np.zeros(n), s, d, ww, top_m=max(tops), max_size=200)
         add(scheme, "exact", ex["communities"])
-        for budget in (512, 2048):
+        for budget in (512, 2048, 8192):
             eng = DSpade(k=4, budget=budget, partitioner="affinity", top_m=max(tops), max_size=200)
             for lo, hi in batch_bounds(len(src), max(1, len(src) // prof["acc_batches"])):
                 res = eng.process_batch(src[lo:hi], dst[lo:hi], w[lo:hi])
@@ -273,7 +286,7 @@ def e5_streaming(ds, spark, tmp, scheme="FD", mongo_uri=None):
     root = Path(tmp) / f"stream_{ds['name']}"
     per_file = max(1_000, len(ds["src"]) // 50)
     n_files = write_stream_files(str(root / "in"), ds["src"], ds["dst"], w, st.t, per_file)
-    eng = DSpade(k=4, budget=2048, partitioner="affinity", top_m=12, max_size=200,
+    eng = DSpade(k=4, budget=4096, partitioner="affinity", top_m=25, max_size=200,
                  backend=SparkBackend(spark, 4, str(root / "state")))
     sink = MongoAlertSink(mongo_uri, collection=f"alerts_{ds['name']}") if mongo_uri else JsonlAlertSink(str(root / "alerts.jsonl"))
     seen = {"f1": []}
@@ -337,6 +350,7 @@ def main():
     json.dump({"env": env, "datasets": infos}, open(out / "run_info.json", "w"), indent=1, default=str)
 
     failed = []
+    warm_jit()
 
     def guarded(name, fn):
         t0 = time.perf_counter()

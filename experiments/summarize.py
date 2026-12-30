@@ -186,7 +186,8 @@ def t_detection(res):
     rows = []
     for d in ORDER:
         for s in ("DG", "DW", "FD"):
-            for m, name in (("exact", "Exact peeling"), ("dspade_B512", "DSpade, B = 512"), ("dspade_B2048", "DSpade, B = 2048")):
+            for m, name in (("exact", "Exact peeling"), ("dspade_B512", "DSpade, B = 512"), ("dspade_B2048", "DSpade, B = 2,048"),
+                            ("dspade_B8192", "DSpade, B = 8,192")):
                 x = df[(df.dataset == d) & (df.scheme == s) & (df.method == m)]
                 if x.empty:
                     continue
@@ -208,7 +209,7 @@ def t_streaming(res):
             continue
         rows.append([NAMES[d], f(len(x)), f(int(x.n_edges.mean())), f(x.batch_s.mean(), 3), f(x.batch_s.quantile(0.95), 3),
                      f(x.t_total.mean(), 3), f(x.sink_s.mean() * 1e3, 1), f(int(x.alerts.sum())), x.sink.iloc[0], f(x.f1.iloc[-1])])
-    return table("Structured Streaming job, end to end (file source, foreachBatch, k = 4, B = 2048, FD weights)",
+    return table("Structured Streaming job, end to end (file source, foreachBatch, k = 4, B = 4,096, FD weights)",
                  ["Dataset", "Micro-batches", "Edges per batch", "Batch, mean (s)", "Batch, p95 (s)", "DSpade part (s)",
                   "Alert sink (ms)", "Alerts written", "Sink", "F1 at the end"], rows)
 
