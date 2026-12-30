@@ -236,6 +236,26 @@ def to_md(t):
     return "\n".join(lines)
 
 
+def t_facts(res):
+    """Numbers the report text quotes that are in no table: how large the exact densest set is, and how much of the order one insertion scans."""
+    facts = {}
+    p = res / "e2_accuracy.csv"
+    if p.exists():
+        df = pd.read_csv(p)
+        df = df[(df.k == 4) & (df.budget == 512) & (df.partitioner == "affinity") & (df.boundary_round == True)]  # noqa: E712
+        for d, g in df.groupby("dataset"):
+            facts.setdefault(NAMES.get(d, d), {}).update(
+                exact_size_mean=float(g.size_exact.mean()), exact_size_share=float((g.size_exact / g.nodes).mean()),
+                answer_size_share=float((g.size_hat / g.nodes).mean()), theta_mean=float(g.theta.mean()), g_exact_mean=float(g.g_exact.mean()))
+    p = res / "e1_reproduce.csv"
+    if p.exists():
+        df = pd.read_csv(p)
+        for d, g in df[df.batch_size == 1].groupby("dataset"):
+            facts.setdefault(NAMES.get(d, d), {}).update(scan_share_min=float(g.scanned_frac.min()), scan_share_max=float(g.scanned_frac.max()),
+                                                         edges_per_node=float((g.edges / g.nodes).mean()))
+    return facts
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--results", default="experiments/results/kaggle")
@@ -256,8 +276,9 @@ def main():
     out["training"], train_info = t_training(train)
     out = {k: v for k, v in out.items() if v is not None}
     mongo = json.load(open(res / "mongo_alerts.json")) if (res / "mongo_alerts.json").exists() else None
+    facts = t_facts(res)
     json.dump({"tables": out, "env": info.get("env"), "failed": info.get("failed"), "train_env": (train_info or {}).get("env"),
-               "train_tasks": (train_info or {}).get("tasks"), "mongo": mongo, "parts": info.get("parts")}, open(res / "summary.json", "w"), indent=1, default=str)
+               "train_tasks": (train_info or {}).get("tasks"), "mongo": mongo, "parts": info.get("parts"), "facts": facts}, open(res / "summary.json", "w"), indent=1, default=str)
     (res / "SUMMARY.md").write_text("\n\n".join(to_md(t) for t in out.values()) + "\n")
     print((res / "SUMMARY.md").read_text())
 

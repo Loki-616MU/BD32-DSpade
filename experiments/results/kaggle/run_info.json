@@ -1,0 +1,107 @@
+{
+ "env": {
+  "python": "3.13.18",
+  "platform": "Linux-6.18.67+-x86_64-with-glibc2.39",
+  "cpus": 4,
+  "profile": "full",
+  "numpy": "2.1.3",
+  "numba": "0.61.2",
+  "pyspark": "4.0.4"
+ },
+ "datasets": [
+  {
+   "name": "upi",
+   "n_nodes": 210000,
+   "n_edges": 2010344,
+   "fraud_nodes": 600,
+   "fraud_edges": 9144,
+   "unknown_nodes": 0,
+   "unknown_edges": 0,
+   "time_steps": 168,
+   "w_min": 0.7846338187657589,
+   "w_mean": 5.943987771815535,
+   "w_max": 12.787542639454017,
+   "has_node_x": false,
+   "node_x_dim": 0,
+   "dataset": "upi",
+   "nodes_in_stream": 200338
+  },
+  {
+   "name": "paysim",
+   "n_nodes": 9073881,
+   "n_edges": 6362604,
+   "fraud_nodes": 16351,
+   "fraud_edges": 8197,
+   "unknown_nodes": 0,
+   "unknown_edges": 0,
+   "time_steps": 743,
+   "w_min": 0.009950330853168083,
+   "w_mean": 10.840901194894311,
+   "w_max": 18.342130030468418,
+   "has_node_x": false,
+   "node_x_dim": 0,
+   "dataset": "paysim",
+   "nodes_in_stream": 9073881
+  },
+  {
+   "name": "elliptic",
+   "n_nodes": 203769,
+   "n_edges": 234355,
+   "fraud_nodes": 4545,
+   "fraud_edges": 8145,
+   "unknown_nodes": 157205,
+   "unknown_edges": 192280,
+   "time_steps": 49,
+   "w_min": 1.0,
+   "w_mean": 1.0,
+   "w_max": 1.0,
+   "has_node_x": true,
+   "node_x_dim": 165,
+   "dataset": "elliptic",
+   "nodes_in_stream": 203769
+  }
+ ],
+ "failed": [],
+ "parts": [
+  {
+   "folder": "a1",
+   "platform": "Linux-6.18.67+-x86_64-with-glibc2.39",
+   "cpus": 4
+  },
+  {
+   "folder": "c1",
+   "platform": "Linux-6.18.67+-x86_64-with-glibc2.39",
+   "cpus": 4
+  },
+  {
+   "folder": "g1",
+   "platform": "Linux-6.18.67+-x86_64-with-glibc2.39",
+   "cpus": 4
+  },
+  {
+   "folder": "f1",
+   "platform": "Linux-6.18.67+-x86_64-with-glibc2.39",
+   "cpus": 4
+  },
+  {
+   "folder": "h1",
+   "platform": "Linux-6.18.67+-x86_64-with-glibc2.39",
+   "cpus": 4
+  },
+  {
+   "folder": "a2",
+   "platform": "Linux-6.18.67+-x86_64-with-glibc2.39",
+   "cpus": 4
+  },
+  {
+   "folder": "c2",
+   "platform": "Linux-6.18.67+-x86_64-with-glibc2.39",
+   "cpus": 4
+  },
+  {
+   "folder": "d1",
+   "platform": "Linux-6.18.67+-x86_64-with-glibc2.39",
+   "cpus": 4
+  }
+ ]
+}

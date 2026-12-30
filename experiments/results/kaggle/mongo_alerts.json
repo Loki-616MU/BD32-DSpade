@@ -1,0 +1,230 @@
+{
+ "server": "7.0.14",
+ "collections": {
+  "alerts_elliptic": {
+   "documents": 1275,
+   "indexes": [
+    "_id_",
+    "density_-1",
+    "stream_1_batch_id_1"
+   ],
+   "densest_alerts": [
+    {
+     "_id": "elliptic:5:0",
+     "stream": "elliptic",
+     "batch_id": 5,
+     "rank": 0,
+     "ts": 1798656967.5018866,
+     "density": 3.0736638270059586,
+     "size": 86,
+     "certified_ratio": 0.735231419576371,
+     "upper_bound": 4.180539276704147,
+     "covered": true,
+     "source": "coordinator"
+    },
+    {
+     "_id": "elliptic:6:0",
+     "stream": "elliptic",
+     "batch_id": 6,
+     "rank": 0,
+     "ts": 1798656968.2940662,
+     "density": 3.0736638270059586,
+     "size": 86,
+     "certified_ratio": 0.735231419576371,
+     "upper_bound": 4.180539276704147,
+     "covered": true,
+     "source": "coordinator"
+    },
+    {
+     "_id": "elliptic:7:0",
+     "stream": "elliptic",
+     "batch_id": 7,
+     "rank": 0,
+     "ts": 1798656969.1044846,
+     "density": 3.0736638270059586,
+     "size": 86,
+     "certified_ratio": 0.735231419576371,
+     "upper_bound": 4.180539276704147,
+     "covered": true,
+     "source": "coordinator"
+    },
+    {
+     "_id": "elliptic:8:0",
+     "stream": "elliptic",
+     "batch_id": 8,
+     "rank": 0,
+     "ts": 1798656969.9364688,
+     "density": 3.0736638270059586,
+     "size": 86,
+     "certified_ratio": 0.735231419576371,
+     "upper_bound": 4.180539276704147,
+     "covered": true,
+     "source": "coordinator"
+    },
+    {
+     "_id": "elliptic:9:0",
+     "stream": "elliptic",
+     "batch_id": 9,
+     "rank": 0,
+     "ts": 1798656971.221952,
+     "density": 3.0736638270059586,
+     "size": 86,
+     "certified_ratio": 0.735231419576371,
+     "upper_bound": 4.180539276704147,
+     "covered": true,
+     "source": "coordinator"
+    }
+   ]
+  },
+  "alerts_paysim": {
+   "documents": 945,
+   "indexes": [
+    "_id_",
+    "density_-1",
+    "stream_1_batch_id_1"
+   ],
+   "densest_alerts": [
+    {
+     "_id": "paysim:10:0",
+     "stream": "paysim",
+     "batch_id": 10,
+     "rank": 0,
+     "ts": 1798656838.3594754,
+     "density": 0.3720737510341648,
+     "size": 3,
+     "certified_ratio": 0.5955165477154102,
+     "upper_bound": 0.5581106265512472,
+     "covered": false,
+     "source": "local:1"
+    },
+    {
+     "_id": "paysim:11:0",
+     "stream": "paysim",
+     "batch_id": 11,
+     "rank": 0,
+     "ts": 1798656840.032363,
+     "density": 0.3720737510341648,
+     "size": 3,
+     "certified_ratio": 0.595959125278517,
+     "upper_bound": 0.5581106265512472,
+     "covered": false,
+     "source": "local:1"
+    },
+    {
+     "_id": "paysim:39:0",
+     "stream": "paysim",
+     "batch_id": 39,
+     "rank": 0,
+     "ts": 1798656914.7544878,
+     "density": 0.3720737510341648,
+     "size": 3,
+     "certified_ratio": 0.5937967680783781,
+     "upper_bound": 0.5581106265512472,
+     "covered": false,
+     "source": "local:1"
+    },
+    {
+     "_id": "paysim:41:0",
+     "stream": "paysim",
+     "batch_id": 41,
+     "rank": 0,
+     "ts": 1798656921.7059228,
+     "density": 0.3720737510341648,
+     "size": 3,
+     "certified_ratio": 0.5937002604358484,
+     "upper_bound": 0.5581106265512472,
+     "covered": false,
+     "source": "local:1"
+    },
+    {
+     "_id": "paysim:35:0",
+     "stream": "paysim",
+     "batch_id": 35,
+     "rank": 0,
+     "ts": 1798656901.6263,
+     "density": 0.337743413288222,
+     "size": 3,
+     "certified_ratio": 0.5938325934036633,
+     "upper_bound": 0.5581106265512472,
+     "covered": false,
+     "source": "local:1"
+    }
+   ]
+  },
+  "alerts_upi": {
+   "documents": 1275,
+   "indexes": [
+    "_id_",
+    "density_-1",
+    "stream_1_batch_id_1"
+   ],
+   "densest_alerts": [
+    {
+     "_id": "upi:50:0",
+     "stream": "upi",
+     "batch_id": 50,
+     "rank": 0,
+     "ts": 1798656816.9508402,
+     "density": 10.431430335030417,
+     "size": 80,
+     "certified_ratio": 0.8853289407176926,
+     "upper_bound": 11.782547542807471,
+     "covered": true,
+     "source": "coordinator"
+    },
+    {
+     "_id": "upi:51:0",
+     "stream": "upi",
+     "batch_id": 51,
+     "rank": 0,
+     "ts": 1798656818.1732912,
+     "density": 10.431430335030417,
+     "size": 80,
+     "certified_ratio": 0.8853289407176904,
+     "upper_bound": 11.782547542807471,
+     "covered": true,
+     "source": "coordinator"
+    },
+    {
+     "_id": "upi:49:0",
+     "stream": "upi",
+     "batch_id": 49,
+     "rank": 0,
+     "ts": 1798656815.4745665,
+     "density": 10.241072879381662,
+     "size": 80,
+     "certified_ratio": 0.907997799704021,
+     "upper_bound": 11.278741955893539,
+     "covered": true,
+     "source": "coordinator"
+    },
+    {
+     "_id": "upi:48:0",
+     "stream": "upi",
+     "batch_id": 48,
+     "rank": 0,
+     "ts": 1798656814.126112,
+     "density": 10.071153849891523,
+     "size": 80,
+     "certified_ratio": 0.89357450660111,
+     "upper_bound": 11.270636948001858,
+     "covered": true,
+     "source": "coordinator"
+    },
+    {
+     "_id": "upi:47:0",
+     "stream": "upi",
+     "batch_id": 47,
+     "rank": 0,
+     "ts": 1798656812.798149,
+     "density": 9.895374413524522,
+     "size": 80,
+     "certified_ratio": 0.8983921971198636,
+     "upper_bound": 11.014537353783265,
+     "covered": true,
+     "source": "coordinator"
+    }
+   ]
+  }
+ }
+}

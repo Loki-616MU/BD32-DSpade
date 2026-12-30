@@ -1,0 +1,56 @@
+{
+ "env": {
+  "python": "3.13.16",
+  "platform": "Linux-6.18.67+-x86_64-with-glibc2.39",
+  "cpus": 4,
+  "torch": "2.11.0+cu130",
+  "gpu": "Tesla T4",
+  "gpu_count": 2,
+  "xgboost": "3.4.1",
+  "device": "cuda"
+ },
+ "tasks": {
+  "upi": {
+   "graphs": 3,
+   "nodes": [
+    100223,
+    100204,
+    100141
+   ],
+   "fraud_nodes": [
+    300,
+    300,
+    300
+   ],
+   "n_tx": 1000000,
+   "seconds": 28.86536291600001
+  },
+  "elliptic": {
+   "nodes": 203769,
+   "edges": 234355,
+   "train": 26381,
+   "val": 3513,
+   "test": 16670,
+   "illicit_test": 1083,
+   "peel_feature_s": 0.9727215760000263,
+   "seconds": 870.9726421839999
+  },
+  "paysim": {
+   "rows": 6362620,
+   "classified": 2770409,
+   "train": 2615822,
+   "val": 37907,
+   "test": 116680,
+   "fraud_train": 4589,
+   "fraud_test": 2432,
+   "split_steps": [
+    408,
+    520
+   ],
+   "peel_feature_s": 887.9694515029998,
+   "graph_nodes": 4777844,
+   "graph_edges": 4211125,
+   "seconds": 994.3926091909998
+  }
+ }
+}

@@ -138,6 +138,7 @@ def RESULTS(S):
     s1, s100, s10k = (T.col("reproduce", c) for c in ("Speed-up, batch 1", "Speed-up, batch 100", "Speed-up, batch 10,000"))
     slow = sorted({r["Dataset"] for r in T.rows("reproduce") if num(r["Speed-up, batch 10,000"]) < 1})
     us = {d: T.col("reproduce", "Inc., batch 1 (us/edge)", Dataset=d) for d in DS}
+    F = lambda d, key: ((S.get("facts") or {}).get(d) or {}).get(key, float("nan"))
     p_cross = (f"On {join(slow)} a batch of 10,000 edges is already cheaper to handle by peeling again: such a batch moves a "
                f"large part of the order." if slow else "Even batches of 10,000 edges are cheaper to apply incrementally than to peel again.")
     out["res_reproduce"] = [
@@ -147,9 +148,11 @@ def RESULTS(S):
         f"batch grows, as reported in the Spade paper: {rng(s100)} times at 100 edges per batch and {rng(s10k, '{:,.1f}')} times at 10,000. "
         f"{p_cross}",
         f"One insertion costs {rng(us.get(UPI, []) + us.get(ELLIPTIC, []), '{:,.0f}')} µs on the UPI-like and Elliptic graphs, but "
-        f"{rng([x / 1000 for x in us.get(PAYSIM, [])], '{:,.0f}')} ms on the full PaySim graph. PaySim consists of millions of accounts "
-        f"with one or two transactions, so very many vertices have exactly the same peeling weight, and a single insertion can move a "
-        f"vertex across such a plateau. With batches of 1,000 edges the cost per edge on PaySim falls to "
+        f"{rng([x / 1000 for x in us.get(PAYSIM, [])], '{:,.0f}')} ms on the full PaySim graph. PaySim has fewer transactions than "
+        f"accounts ({F(PAYSIM, 'edges_per_node'):.2f} per account), so millions of accounts have one or two transactions and equal or almost "
+        f"equal peeling weights. An account that receives one more edge has to be moved past most of them: one insertion scans "
+        f"{100 * F(PAYSIM, 'scan_share_min'):.0f} to {100 * F(PAYSIM, 'scan_share_max'):.0f} % of the peeling order, against "
+        f"{100 * F(UPI, 'scan_share_min'):.0f} to {100 * F(UPI, 'scan_share_max'):.0f} % on the UPI-like graph. With batches of 1,000 edges the cost per edge on PaySim falls to "
         f"{rng(T.col('reproduce', 'Inc., batch 1,000 (us/edge)', Dataset=PAYSIM), '{:,.0f}')} µs; micro-batches are the sensible mode "
         f"of operation there.",
     ]
@@ -206,9 +209,9 @@ def RESULTS(S):
     dense_cut = [d for d in DS if cut_hi[d] > 5]
     no_cut = [d for d in DS if cut_hi[d] <= 5]
     p_local = "; ".join(f"{NAME[d]}: {rng(loc[d], '{:.2f}')}" for d in dense_cut)
-    p_nocut = (f" {join(no_cut)} is the exception: almost all of its accounts transact once, the affinity placement puts each "
-               f"next to its partner, {max(cut_hi[d] for d in no_cut):.1f} % of the edges are cut at most, and the local sets alone are "
-               f"already as good as exact peeling." if no_cut else "")
+    p_nocut = (f" {join(no_cut)} is the exception: almost all of its accounts transact once or twice, the affinity placement "
+               f"puts each next to its partner, {max(cut_hi[d] for d in no_cut):.1f} % of the edges are cut at most, and the local sets alone "
+               f"are already as good as exact peeling." if no_cut else "")
     th = S["tables"]["accuracy_partitioner"]
     hp = {(r[0], r[1], r[2]): r for r in th["rows"]}
     def part(d, b, p, i):
@@ -224,14 +227,17 @@ def RESULTS(S):
         d = hash_bad[0]
         p_hash += (f"On {join(hash_bad)} it does not: hash placement cuts {part(d, bmax, 'hash', 3):.0f} % of the edges and the mean "
                    f"ratio is only {f3(part(d, bmax, 'hash', 4))} at B = {bmax}, against {f3(part(d, bmax, 'affinity', 4))} with affinity "
-                   f"placement. {d}'s dense regions are many small star-like groups of almost equal density; once they are torn apart, "
-                   f"B candidates per partition cannot cover them. This is the case in which partition-aware placement is necessary and "
-                   f"not only helpful.")
+                   f"placement. {d} has no compact dense core: the densest set that exact peeling finds holds on average "
+                   f"{100 * F(d, 'exact_size_share'):.0f} % of all accounts ({F(d, 'exact_size_mean'):,.0f}, against "
+                   f"{F(UPI, 'exact_size_mean'):,.0f} on the UPI-like graph and {F(ELLIPTIC, 'exact_size_mean'):,.0f} on Elliptic). A set of this size "
+                   f"cannot be among k × B candidates, so the answer has to come from a partition's own local set, and that is only as dense "
+                   f"as the whole graph when the partition keeps its edges. This is the case in which partition-aware placement is necessary "
+                   f"and not only helpful.")
     out["res_accuracy2"] = [
         f"Table 7 varies the number of partitions at B = 512. With the boundary round the mean ratio stays between "
         f"{f3(min(with_mean))} and {f3(max(with_mean))} for 2 to 16 partitions (worst single batch: {f3(min(with_worst))}), although up to "
         f"{max(cut_hi.values()):.0f} % of the edges are cut. Without the boundary round, when each partition only reports its best local "
-        f"set, the ratio drops to {p_local}. This is the behaviour Theorem 3 predicts: without communication the loss is governed by "
+        f"set, the ratio drops ({p_local}). This is the behaviour Theorem 3 predicts: without communication the loss is governed by "
         f"the cut weight.{p_nocut}",
         f"Table 8 compares the affinity placement with hash placement. {p_hash}",
     ]
@@ -241,9 +247,11 @@ def RESULTS(S):
     cov = {d: T.cell("accuracy_budget", "Batches covered", Dataset=d, **{"Budget B": "4,096"}) for d in DS}
     cov2 = {d: T.cell("accuracy_budget", "Batches covered", Dataset=d, **{"Budget B": "512"}) for d in DS}
     uncovered = [d for d in DS if num(cov[d]) < 50]
-    p_unc = (f" On {join(uncovered)} the test rarely fires even though the answer is as dense as exact peeling: very many accounts "
-             f"outside the candidate set have the same peeling weight as accounts inside it, so the threshold θ does not fall below "
-             f"the density of the answer. There the certified ratio is the guarantee that remains." if uncovered else "")
+    p_unc = (f" On {join(uncovered)} the test {'never fires' if all(num(cov[d]) == 0 and num(cov2[d]) == 0 for d in uncovered) else 'rarely fires'} even though "
+             f"the answer is as dense as exact peeling. A batch is covered only if every vertex whose peeling weight reaches the density of "
+             f"the answer is a candidate. Without a compact dense core these are millions of accounts (Section 5.2), so the threshold θ "
+             f"stays above the density of the answer (on average {F(uncovered[0], 'theta_mean'):.2f} against {F(uncovered[0], 'g_exact_mean'):.2f}). "
+             f"There the certified ratio is the guarantee that remains." if uncovered else "")
     out["res_bound"] = [
         f"Objective 3 is the error bound. Besides the proofs, every inequality was checked on every measured batch (Table 9): "
         f"{'no violation occurred' if viol == 0 else f'{viol:.0f} violations occurred'} in {n_ref} comparisons with exact peeling. The same "
@@ -359,7 +367,8 @@ def RESULTS(S):
          + (f" (scheme DG: {T.cell('detection', 'F1', Dataset=UPI, Scheme='DG', Method='DSpade, B = 8,192')} against "
             f"{T.cell('detection', 'F1', Dataset=UPI, Scheme='DG', Method='Exact peeling')})" if bu_e['Scheme'] != 'DG' else "")
          + (f". With DW weights neither method finds the rings (exact peeling: F1 "
-            f"{T.cell('detection', 'F1', Dataset=UPI, Scheme='DW', Method='Exact peeling')}): groups around merchants with large amounts are "
+            f"{T.cell('detection', 'F1', Dataset=UPI, Scheme='DW', Method='Exact peeling')}, DSpade at most "
+            f"{f3(max(num(x['F1']) for x in T.rows('detection', Dataset=UPI, Scheme='DW') if x['Method'].startswith('DSpade')))}): groups around merchants with large amounts are "
             f"denser than the rings, which is what the FD weighting is designed to discount."
             if T.val('detection', 'F1', Dataset=UPI, Scheme='DW', Method='Exact peeling') < 0.2 else ".")) if bu_e and bu_d else "",
         f"On PaySim and Elliptic the F1 of both methods is close to zero (at most {f3(max(other)) if other else 'n/a'}). This is not an "
@@ -435,8 +444,8 @@ def RESULTS(S):
         "window) needs a decremental repair of the peeling order, which is not implemented.",
         "- **The one-half guarantee is certified per batch, not always.** It holds whenever the batch is *covered*. Otherwise the "
         "answer is still certified against the upper bound Ū, but that ratio can be loose"
-        + (f" ({join(uncovered)}: few batches covered)." if uncovered else "."),
-        "- **The budget B has to be chosen,** and with hash placement on a graph with very many equally dense small regions no "
+        + (f" ({join(uncovered)}: {'no batch' if all(num(cov[d]) == 0 and num(cov2[d]) == 0 for d in uncovered) else 'few batches'} covered)." if uncovered else "."),
+        "- **The budget B has to be chosen,** and with hash placement on a graph without a compact dense core no "
         "practical B is enough" + (f" ({hash_bad[0]}, Table 8)." if hash_bad else ".") + " Reporting many communities needs a much larger budget than "
         "finding the densest one (Section 5.6). The affinity placement is greedy and never moves an account later, so a bad early "
         "decision stays.",
@@ -446,8 +455,9 @@ def RESULTS(S):
         "each and Spark in local mode. The 'in parallel' times are computed from measured per-partition times, there is no network, and "
         "partition state is kept in memory-mapped files on the local disk. On a real cluster the state needs storage that every "
         "executor can reach, and recovery of that state after a lost executor is not implemented beyond replay-safe batches.",
-        "- **Single-edge updates can be slow on plateau graphs.** On PaySim one insertion can move a vertex across very many vertices "
-        "of equal weight (Section 5.1). Micro-batches hide this cost, they do not remove it.",
+        "- **Single-edge updates can be slow on flat graphs.** On PaySim one insertion scans more than half of the peeling order, "
+        "because millions of accounts have equal or almost equal peeling weights (Section 5.1). Micro-batches spread this cost over many "
+        "edges, they do not remove it.",
         "- **Density is a weak fraud signal on two of the three datasets.** On PaySim and Elliptic neither exact peeling nor DSpade "
         "detects the labelled fraud. The UPI-like graphs are synthetic and contain rings by construction; they are not real UPI data.",
         "- **Baselines and models are modest.** The GraphFrames baseline was run on graphs of up to about a million edges, the FD "
