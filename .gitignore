@@ -16,3 +16,4 @@ derby.log
 _tmp/
 kaggle/**/_pkg/
 *.log
+node_modules/

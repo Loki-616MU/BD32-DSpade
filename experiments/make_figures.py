@@ -15,6 +15,7 @@ import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
+import matplotlib.ticker  # noqa: E402
 import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 
@@ -38,6 +39,19 @@ def panels(n, w=3.9, h=3.1, sharey=False):
     return fig, np.atleast_1d(axes)
 
 
+def plain_log(ax, x=True, y=True):
+    """Log axes with ticks at 1-2-5 written as plain numbers."""
+    from matplotlib.ticker import FuncFormatter, LogLocator, NullFormatter
+    fmt = FuncFormatter(lambda v, _: f"{v:,.0f}" if v >= 1 else f"{v:g}")
+    for on, axis in ((x, ax.xaxis), (y, ax.yaxis)):
+        if on:
+            lo, hi = axis.get_view_interval()
+            subs = [1.0] if hi / max(lo, 1e-300) > 300 else [1.0, 2.0, 5.0]
+            axis.set_major_locator(LogLocator(base=10, subs=subs, numticks=12))
+            axis.set_major_formatter(fmt)
+            axis.set_minor_formatter(NullFormatter())
+
+
 def datasets_of(df):
     return [d for d in ("upi", "paysim", "elliptic") if d in set(df.dataset)]
 
@@ -45,8 +59,10 @@ def datasets_of(df):
 def finish(fig, path, legend_from=None, ncol=4):
     if legend_from is not None:
         h, lab = legend_from.get_legend_handles_labels()
-        fig.legend(h, lab, loc="lower center", ncol=ncol, bbox_to_anchor=(0.5, -0.08))
-    fig.tight_layout()
+        fig.tight_layout()
+        fig.legend(h, lab, loc="upper center", ncol=ncol, bbox_to_anchor=(0.5, 0.02))
+    else:
+        fig.tight_layout()
     fig.savefig(path)
     plt.close(fig)
     print(path)
@@ -65,6 +81,7 @@ def fig_reproduce(res, out):
         ax.set_yscale("log")
         ax.set_title(NAMES[d])
         ax.set_xlabel("edges per batch")
+        plain_log(ax)
     axes[0].set_ylabel("speed-up over static re-peeling")
     axes[-1].annotate("static re-peeling = 1", xy=(1, 1.0), xycoords=("axes fraction", "data"), xytext=(-4, 5),
                       textcoords="offset points", ha="right", fontsize=8.2, color=INK2)
@@ -90,8 +107,8 @@ def fig_accuracy(res, out):
         ax.set_xlabel("budget B (candidates per partition)")
         ax.set_ylim(0, 1.12)
     axes[0].set_ylabel("density / exact-peeling density")
-    axes[0].annotate("guarantee of exact peeling (1/2 of optimum)", xy=(0, 0.5), xycoords=("axes fraction", "data"),
-                     xytext=(4, 4), textcoords="offset points", fontsize=8.0, color=INK2)
+    axes[-1].annotate("worst case of exact peeling: 1/2 of the optimum", xy=(1, 0.5), xycoords=("axes fraction", "data"),
+                      xytext=(-4, -11), textcoords="offset points", fontsize=8.0, color=INK2, ha="right")
     finish(fig, out / "accuracy_budget.png", axes[0], ncol=4)
     # --- ratio against the number of partitions, with and without the boundary round
     fig, axes = panels(len(ds), sharey=True)
@@ -124,7 +141,7 @@ def fig_accuracy(res, out):
     fig, axes = panels(len(ds))
     for ax, d in zip(axes, ds):
         x = df[(df.dataset == d) & (df.boundary_round) & (df.partitioner == "affinity") & (df.k == 4) & (df.budget == 512)]
-        x = x.sort_values("edges")
+        x = x[x.batch_edges == x.batch_edges.max()].sort_values("edges")      # the last batch of a stream is short
         traffic = x.c_summary_records + x.c_broadcast_records + x.c_edge_records
         ax.plot(x.edges, x.edges, color=GREY, label="edges stored so far")
         ax.plot(x.edges, traffic, color=BLUE, marker="o", markersize=3.5, label="records exchanged between partitions and coordinator")
@@ -132,6 +149,8 @@ def fig_accuracy(res, out):
         ax.set_yscale("log")
         ax.set_title(NAMES[d])
         ax.set_xlabel("edges seen")
+        plain_log(ax, x=False)
+        ax.xaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(lambda v, _: f"{v / 1e6:g}M" if v >= 1e6 else f"{v / 1e3:g}k"))
     axes[0].set_ylabel("records per batch")
     finish(fig, out / "communication.png", axes[0], ncol=3)
 
@@ -158,6 +177,7 @@ def fig_latency(res, out):
         ax.set_yscale("log")
         ax.set_title(NAMES[d])
         ax.set_xlabel("edges per batch")
+        plain_log(ax)
     axes[0].set_ylabel("time per batch (ms)")
     finish(fig, out / "latency.png", axes[0], ncol=3)
 
@@ -165,7 +185,8 @@ def fig_latency(res, out):
 def fig_scalability(res, out):
     df = pd.read_csv(res / "e4_scalability.csv")
     a = df[df.kind == "size_k"]
-    fig, axes = plt.subplots(1, 3, figsize=(12.4, 3.2))
+    fig, axes = plt.subplots(1, 3, figsize=(12.4, 3.9))
+    below = dict(loc="upper center", bbox_to_anchor=(0.5, -0.2), ncol=2, fontsize=8.2)
     ax = axes[0]
     g = a[a.k == 4].sort_values("n_tx")
     ax.plot(g.n_tx, 1e3 * g.static_s, marker="o", color=GREY, label="static re-peeling")
@@ -177,7 +198,11 @@ def fig_scalability(res, out):
     ax.set_xlabel("edges in the graph")
     ax.set_ylabel("time per batch of 10,000 edges (ms)")
     ax.set_title("Graph size")
-    ax.legend(loc="upper left", fontsize=7.8)
+    plain_log(ax, x=False)
+    ax.xaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(lambda v, _: f"{v / 1e6:.1f}M"))
+    ax.xaxis.set_minor_formatter(matplotlib.ticker.NullFormatter())
+    ax.set_xticks(list(g.n_tx))
+    ax.legend(**below)
     ax = axes[1]
     big = a[a.n_tx == a.n_tx.max()].sort_values("k")
     ax.plot(big.k, 1e3 * big.local_sum_s, marker="o", color=BLUE, label="local work, all partitions")
@@ -187,7 +212,9 @@ def fig_scalability(res, out):
     ax.set_ylabel("local update per batch (ms)")
     ax.set_title(f"Partitions, {int(big.n_tx.max()):,} edges")
     ax.set_ylim(bottom=0)
-    ax.legend(fontsize=7.8)
+    ax.set_xticks(list(big.k))
+    ax.set_xticklabels([str(int(v)) for v in big.k])
+    ax.legend(**below)
     ax = axes[2]
     c = df[df.kind == "cores"].sort_values("cores")
     if len(c):
@@ -259,7 +286,7 @@ def fig_training(train, out):
     ax.set_xlim(0, 1.12)
     ax.set_xlabel("F1 of the fraud class on the test split (mean over seeds, bar = standard deviation)")
     ax.grid(axis="y", visible=False)
-    ax.legend(loc="lower right")
+    ax.legend(loc="lower right", bbox_to_anchor=(1.0, 1.0), ncol=2)
     fig.tight_layout()
     fig.savefig(out / "training_f1.png")
     plt.close(fig)
